@@ -20,6 +20,7 @@ The first product is the **Montech XR WOOD (White)** at Montech's official
 |---|---|
 | **AR placement** | LiDAR scene mesh with classification, floor and desk detection, a footprint preview at exact size, tap to place, one-finger drag (follows floor ↔ desk height), two-finger twist to rotate, 15° and 90° buttons, align rear to the nearest wall at your wanted gap, reset placement, remove, several products at once. There is **no scale gesture**: models always stay 1:1 |
 | **Measurements** | W, H and D labels in mm and cm on 3D dimension lines; clearance lines from each face; left, right, front, rear and above clearances; nearest wall; nearest object; support check (overhanging desk edge); collision check; fit verdict against your wanted clearances |
+| **Measure tool** | Tap two points to measure between them on the same LiDAR surfaces the clearances use, to check the app against a tape measure |
 | **Honesty** | Confidence badges on every value, a tracking quality pill, the anchor drift ARKit corrected, measurements paused when tracking is limited, Recalibrate |
 | **Room scanning** | RoomPlan captures walls, floor, doors, windows and furniture. Saved with an ARKit world map, a USDZ export and the raw RoomPlan JSON |
 | **Saved spaces** | Place cases in a saved room in 3D without re-scanning; reopen it in AR (relocalises and restores placements); multiple layouts; ranked comparison of placements |
@@ -46,7 +47,7 @@ docs/PLAN.md               Research, design decisions, measurement method, limit
 - **Millimetres everywhere** inside SpaceCore (`Double`). ARKit and RealityKit
   metres are converted only in `SIMDBridging.swift`.
 - **SpaceCore has no Apple-only dependencies**, so all measurement logic is
-  unit-tested on Linux and macOS (26 tests, including the official dimensions
+  unit-tested on Linux and macOS (31 tests, including noisy-LiDAR simulations and the official dimensions
   of the XR WOOD).
 - **Products are data.** Add a case by adding `Catalog/Products/<id>.json`.
   `ProductValidator` rejects any model whose parts do not exactly span the

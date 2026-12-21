@@ -36,7 +36,22 @@ public enum MeasurementConfidence: String, Codable, Sendable, Hashable, Comparab
 
 public struct ClearanceConfiguration: Sendable, Hashable {
     /// Rays per face = samplesPerAxis².
-    public var samplesPerAxis: Int = 3
+    public var samplesPerAxis: Int = 5
+    /// Lowest ray height above the base on vertical faces. Rays closer to the
+    /// floor skim its noisy LiDAR mesh and the rounded floor/wall junction.
+    public var minRayHeightAboveBase: Millimetres = 60
+    /// Ignore hits on surfaces the ray meets at more than ~70° from their
+    /// normal (grazing hits on noisy geometry).
+    public var minIncidenceCosine: Double = 0.34
+    /// A ray's hit on an ARKit-fitted plane is used instead of the mesh hit
+    /// when both are within this distance (the plane is less noisy).
+    public var planeAgreementTolerance: Millimetres = 50
+    /// Hits within this distance of the nearest one form the "nearest
+    /// surface" that is plane-fitted.
+    public var nearestSurfaceBand: Millimetres = 60
+    /// Maximum RMS residual of a plane fit before falling back to the raw
+    /// nearest hit (the nearest surface is then not planar, e.g. clutter).
+    public var maxPlaneFitResidual: Millimetres = 12
     /// Rays start this far inside the face edges.
     public var faceInset: Millimetres = 15
     /// Rays start this far outside the face, so the face itself is not hit.
@@ -73,9 +88,27 @@ public struct FaceClearance: Sendable, Hashable, Codable {
     public var nearestClass: SurfaceClass?
     public var nearestLabel: String?
     public var confidence: MeasurementConfidence
+    /// Raw nearest single ray hit (before noise filtering).
+    public var closestHit: Millimetres?
+    /// How `distance` was derived.
+    public var method: DistanceMethod?
+    /// RMS residual of the plane fit (noise estimate), mm.
+    public var noise: Millimetres?
+
+    public enum DistanceMethod: String, Codable, Sendable, Hashable {
+        /// Least-squares plane through the nearest surface's ray hits,
+        /// evaluated at the closest point of the face. Averages sensor noise.
+        case planeFit
+        /// Nearest single hit (too few hits, or non-planar surroundings).
+        case nearestHit
+    }
 
     public init(face: BoxFace, distance: Millimetres?, medianDistance: Millimetres?, hitFraction: Double,
-                nearestClass: SurfaceClass?, nearestLabel: String?, confidence: MeasurementConfidence) {
+                nearestClass: SurfaceClass?, nearestLabel: String?, confidence: MeasurementConfidence,
+                closestHit: Millimetres? = nil, method: DistanceMethod? = nil, noise: Millimetres? = nil) {
+        self.closestHit = closestHit
+        self.method = method
+        self.noise = noise
         self.face = face
         self.distance = distance
         self.medianDistance = medianDistance
@@ -149,42 +182,72 @@ public struct ClearanceEngine: Sendable {
         var nearestWall: NearestFeature?
         var nearestObject: NearestFeature?
 
+        // Planes are matched against mesh hits per ray; the rest are cast normally.
+        let planes = nearby.filter { $0.source == .plane }
+        let others = nearby.filter { $0.source != .plane }
+
         for face in BoxFace.clearanceFaces {
             let normal = box.worldNormal(of: face)
-            var hits: [ObstacleHit] = []
-            let samples = box.faceSamplesLocal(face, perAxis: cfg.samplesPerAxis, inset: cfg.faceInset)
+            let samples = box.faceSamplesLocal(face, perAxis: cfg.samplesPerAxis, inset: cfg.faceInset,
+                                               bottomInset: cfg.minRayHeightAboveBase)
+            // Each hit with its position on the face (box-local), for fitting.
+            var hits: [(hit: ObstacleHit, distance: Double, sample: Vec3)] = []
             for s in samples {
                 let origin = box.toWorld(boxLocal: s) + normal * cfg.rayStartOffset
                 let ray = Ray(origin: origin, direction: normal)
-                if let hit = ObstacleRaycaster.cast(ray, into: nearby, maxDistance: cfg.maxRange) {
-                    hits.append(hit)
-                    let d = hit.distance + cfg.rayStartOffset
-                    let conf = Self.confidence(for: hit.source, distance: d, hitFraction: 1, cfg: cfg, tracking: trackingReliable)
-                    if face != .top {
-                        if hit.surfaceClass.isWallLike, d < (nearestWall?.distance ?? .infinity) {
-                            nearestWall = NearestFeature(distance: d, face: face, surfaceClass: hit.surfaceClass, label: hit.label, confidence: conf)
-                        }
-                        if hit.surfaceClass.isObjectLike, d < (nearestObject?.distance ?? .infinity) {
-                            nearestObject = NearestFeature(distance: d, face: face, surfaceClass: hit.surfaceClass, label: hit.label, confidence: conf)
-                        }
+                guard let hit = castPreferringPlanes(ray, others: others, planes: planes) else { continue }
+                let d = hit.distance + cfg.rayStartOffset
+                hits.append((hit, d, s))
+                let conf = Self.confidence(for: hit.source, distance: d, hitFraction: 1, cfg: cfg, tracking: trackingReliable)
+                if face != .top {
+                    if hit.surfaceClass.isWallLike, d < (nearestWall?.distance ?? .infinity) {
+                        nearestWall = NearestFeature(distance: d, face: face, surfaceClass: hit.surfaceClass, label: hit.label, confidence: conf)
+                    }
+                    if hit.surfaceClass.isObjectLike, d < (nearestObject?.distance ?? .infinity) {
+                        nearestObject = NearestFeature(distance: d, face: face, surfaceClass: hit.surfaceClass, label: hit.label, confidence: conf)
                     }
                 }
             }
 
             let fraction = samples.isEmpty ? 0 : Double(hits.count) / Double(samples.count)
-            if let nearest = hits.min(by: { $0.distance < $1.distance }) {
-                let distances = hits.map { $0.distance + cfg.rayStartOffset }.sorted()
-                let median = distances[distances.count / 2]
-                let minD = nearest.distance + cfg.rayStartOffset
-                faces.append(FaceClearance(
-                    face: face, distance: minD, medianDistance: median, hitFraction: fraction,
-                    nearestClass: nearest.surfaceClass, nearestLabel: nearest.label,
-                    confidence: Self.confidence(for: nearest.source, distance: minD, hitFraction: fraction, cfg: cfg, tracking: trackingReliable)))
-            } else {
+            guard let nearest = hits.min(by: { $0.distance < $1.distance }) else {
                 faces.append(FaceClearance(face: face, distance: nil, medianDistance: nil, hitFraction: 0,
                                            nearestClass: nil, nearestLabel: nil,
                                            confidence: trackingReliable ? .notDetected : .unavailable))
+                continue
             }
+            let sorted = hits.map(\.distance).sorted()
+            let median = sorted[sorted.count / 2]
+
+            // Robust distance: fit a plane to the nearest surface's hits.
+            let band = hits.filter { $0.distance <= nearest.distance + cfg.nearestSurfaceBand }
+            var distance = nearest.distance
+            var method = FaceClearance.DistanceMethod.nearestHit
+            var noise: Double?
+            if let fit = Self.fitPlane(band.map { (Self.faceCoordinates($0.sample, face: face), $0.distance) }),
+               fit.rms <= cfg.maxPlaneFitResidual {
+                // Closest point of the fitted surface over the sampled face area.
+                let predicted = samples.map { fit.predict(Self.faceCoordinates($0, face: face)) }
+                distance = max(0, predicted.min() ?? nearest.distance)
+                method = .planeFit
+                noise = fit.rms
+            }
+            // Distances to wall/object features use the same refinement when
+            // the nearest surface is the feature.
+            if face != .top, method == .planeFit {
+                if nearest.hit.surfaceClass.isWallLike, nearestWall?.face == face {
+                    nearestWall?.distance = distance
+                }
+                if nearest.hit.surfaceClass.isObjectLike, nearestObject?.face == face {
+                    nearestObject?.distance = distance
+                }
+            }
+            faces.append(FaceClearance(
+                face: face, distance: distance, medianDistance: median, hitFraction: fraction,
+                nearestClass: nearest.hit.surfaceClass, nearestLabel: nearest.hit.label,
+                confidence: Self.confidence(for: nearest.hit.source, distance: distance, hitFraction: fraction,
+                                            cfg: cfg, tracking: trackingReliable),
+                closestHit: nearest.distance, method: method, noise: noise))
         }
 
         return ClearanceReport(
@@ -199,7 +262,7 @@ public struct ClearanceEngine: Sendable {
     static func confidence(for source: ObstacleSource, distance: Double, hitFraction: Double,
                            cfg: ClearanceConfiguration, tracking: Bool) -> MeasurementConfidence {
         switch source {
-        case .lidarMesh:
+        case .lidarMesh, .plane:
             if tracking, distance <= cfg.reliableLidarRange, hitFraction >= cfg.minHitFractionForMeasured {
                 return .measured
             }
@@ -211,6 +274,63 @@ public struct ClearanceEngine: Sendable {
             // products themselves are only as well placed as tracking allows.
             return tracking ? .measured : .estimated
         }
+    }
+
+    /// Casts a ray, using an ARKit plane hit in place of the mesh hit when
+    /// they agree (the plane is the flatter estimate of the same wall), but
+    /// keeping a nearer mesh hit when something stands in front of the plane.
+    public func castPreferringPlanes(_ ray: Ray, others: [ObstacleMesh], planes: [ObstacleMesh]) -> ObstacleHit? {
+        let cfg = configuration
+        let meshHit = ObstacleRaycaster.cast(ray, into: others, maxDistance: cfg.maxRange,
+                                             minIncidenceCosine: cfg.minIncidenceCosine)
+        guard !planes.isEmpty,
+              let planeHit = ObstacleRaycaster.cast(ray, into: planes, maxDistance: cfg.maxRange,
+                                                    minIncidenceCosine: cfg.minIncidenceCosine) else { return meshHit }
+        guard let meshHit else { return planeHit }
+        if abs(meshHit.distance - planeHit.distance) <= cfg.planeAgreementTolerance { return planeHit }
+        return meshHit.distance < planeHit.distance ? meshHit : planeHit
+    }
+
+    /// 2D coordinates of a box-local sample within its face plane.
+    static func faceCoordinates(_ p: Vec3, face: BoxFace) -> (Double, Double) {
+        switch face {
+        case .left, .right: return (p.z, p.y)
+        case .front, .rear: return (p.x, p.y)
+        case .top, .bottom: return (p.x, p.z)
+        }
+    }
+
+    struct PlaneFit {
+        var a: Double, b: Double, c: Double
+        var rms: Double
+        func predict(_ uv: (Double, Double)) -> Double { a + b * uv.0 + c * uv.1 }
+    }
+
+    /// Least-squares fit of distance = a + b·u + c·v. Needs ≥ 4 points that
+    /// are not all on one line.
+    static func fitPlane(_ points: [((Double, Double), Double)]) -> PlaneFit? {
+        guard points.count >= 4 else { return nil }
+        let n = Double(points.count)
+        // Centre u, v for numerical stability.
+        let mu = points.map { $0.0.0 }.reduce(0, +) / n
+        let mv = points.map { $0.0.1 }.reduce(0, +) / n
+        var suu = 0.0, svv = 0.0, suv = 0.0, sud = 0.0, svd = 0.0, sd = 0.0
+        for ((u0, v0), d) in points {
+            let u = u0 - mu, v = v0 - mv
+            suu += u * u; svv += v * v; suv += u * v; sud += u * d; svd += v * d; sd += d
+        }
+        let det = suu * svv - suv * suv
+        guard det > 1e-6 * max(1, suu * svv) else { return nil }
+        let b = (sud * svv - svd * suv) / det
+        let c = (svd * suu - sud * suv) / det
+        let aCentred = sd / n
+        let a = aCentred - b * mu - c * mv
+        var sse = 0.0
+        for ((u, v), d) in points {
+            let r = d - (a + b * u + c * v)
+            sse += r * r
+        }
+        return PlaneFit(a: a, b: b, c: c, rms: (sse / n).squareRoot())
     }
 
     func support(box: OrientedBox, obstacles: [ObstacleMesh], tracking: Bool) -> SupportReport {
@@ -228,8 +348,10 @@ public struct ClearanceEngine: Sendable {
         var classes: [SurfaceClass: Int] = [:]
         var maxGap: Double?
         let ignoreVirtual = obstacles.filter {
-            if case .virtualItem = $0.source { return false }
-            return true
+            switch $0.source {
+            case .virtualItem, .plane: return false
+            default: return true
+            }
         }
         for p in points {
             let origin = box.pose.toWorld(p) + Vec3(0, lift, 0)
@@ -275,7 +397,7 @@ public struct ClearanceEngine: Sendable {
 
         var lidarCount = 0, otherCount = 0
         var classes = Set<SurfaceClass>()
-        for mesh in obstacles where mesh.bounds.intersects(worldBox) {
+        for mesh in obstacles where mesh.source != .plane && mesh.bounds.intersects(worldBox) {
             for (i, tri) in mesh.triangles.enumerated() where tri.bounds.intersects(worldBox) {
                 let local = Triangle(
                     box.toBoxLocal(tri.a) - Vec3(0, centerShiftY, 0),

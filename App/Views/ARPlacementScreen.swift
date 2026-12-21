@@ -53,7 +53,9 @@ private struct ARPlacementSessionView: View {
                         }
                 }
                 Spacer()
-                if controller.isPlacing {
+                if controller.isMeasuring {
+                    measureCard
+                } else if controller.isPlacing {
                     placementCard
                 } else {
                     measurementPanel
@@ -62,6 +64,7 @@ private struct ARPlacementSessionView: View {
             .padding(.horizontal, 14)
             .padding(.bottom, 8)
             .animation(.smooth(duration: 0.3), value: controller.isPlacing)
+            .animation(.smooth(duration: 0.3), value: controller.isMeasuring)
             .animation(.smooth(duration: 0.3), value: controller.toast)
         }
         .statusBarHidden()
@@ -98,6 +101,10 @@ private struct ARPlacementSessionView: View {
                 Toggle("Show LiDAR mesh", isOn: $settings.showMesh)
                 Toggle("Dimension guides", isOn: $settings.showDimensionGuides)
                 Toggle("Clearance guides", isOn: $settings.showClearanceGuides)
+                Divider()
+                Button { controller.isMeasuring = true } label: {
+                    Label("Measure distance", systemImage: "ruler")
+                }
                 Divider()
                 Button(role: .destructive) { showRecalibrateConfirm = true } label: {
                     Label("Recalibrate AR", systemImage: "arrow.triangle.2.circlepath")
@@ -142,6 +149,37 @@ private struct ARPlacementSessionView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    // MARK: Measure card
+
+    private var measureCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Measure", systemImage: "ruler").font(.headline)
+                Spacer()
+                Button("Done") { controller.isMeasuring = false }
+                    .buttonStyle(.borderedProminent)
+            }
+            if let mm = controller.measuredDistanceMM {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(LengthFormat.mm(mm))
+                        .font(.system(size: 40, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                    Text(LengthFormat.cm(mm)).font(.title3).foregroundStyle(.secondary)
+                }
+                Text("Tap again to start a new measurement.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                Text(controller.measurePointCount == 0 ? "Tap the first point" : "Tap the second point")
+                    .font(.title3.weight(.semibold))
+            }
+            Text("Points snap to the same LiDAR surfaces the clearance values use. Compare with a tape measure to check accuracy in your room. Aim squarely at surfaces from 0.5–2 m away.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
     // MARK: Placement card
@@ -258,7 +296,7 @@ private struct ARPlacementSessionView: View {
                             .foregroundStyle(Theme.estimated)
                             .padding(.top, 4)
                     }
-                    Text("Measured = live LiDAR geometry within 2.5 m with good tracking. Typical LiDAR error is around ±1–2 cm. Objects the sensor cannot see (behind furniture, inside walls) are not detected.")
+                    Text("Measured = live LiDAR geometry within 2.5 m with good tracking. Each value is a plane fitted through 25 rays per side, which averages out sensor noise (shown as ±). Objects the sensor cannot see (behind furniture, inside walls) are not detected.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .padding(.top, 6)

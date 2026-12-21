@@ -84,11 +84,27 @@ Catalog/Products/*.json: product data and 3D part layout (no code)
 
 Every 0.25 s, for the selected product:
 
-- **Clearance per face:** a 3 × 3 grid of rays is cast outward from the left,
-  right, front, rear and top faces against all obstacle triangles (LiDAR mesh,
-  RoomPlan elements, other placed products). The reported values are the
-  minimum and median distance, the fraction of rays that hit, and the class of
-  the nearest surface (wall, table, and so on).
+- **Clearance per face:** a 5 × 5 grid of rays is cast outward from the left,
+  right, front, rear and top faces. The rays are tested against the LiDAR
+  mesh, the vertical wall planes ARKit fits from LiDAR, RoomPlan elements and
+  other placed products. To make this accurate on real, noisy LiDAR data:
+  - Rays on vertical faces start **60 mm above the base**. Lower rays skim the
+    bumpy floor mesh and the rounded floor/wall junction.
+  - **Grazing hits are ignored**: a surface met at more than about 70° from
+    its normal, such as floor bumps under a horizontal ray, is not an
+    obstruction.
+  - Where an ARKit **wall plane** agrees with the mesh (within 50 mm), the
+    flatter plane is used. A nearer mesh hit, meaning something in front of
+    the wall, still wins.
+  - The nearest surface's hits are **least-squares plane-fitted** in face
+    coordinates. The clearance is the fitted surface's closest point over the
+    face, so noise is averaged out while angled walls are still measured at
+    their closest corner. If the fit is poor (RMS above 12 mm, meaning
+    clutter), the nearest single hit is used instead. The fit residual is
+    shown as ±.
+  - On synthetic meshes with ±10–20 mm noise, this reads within 0.2 mm of
+    the true gap, where the old "closest hit" method read 7–13 mm short
+    (`NoisyMeshTests`).
 - **Nearest wall and nearest object:** taken from the horizontal rays, split by
   classification.
 - **Support:** five downward rays (four corners and the centre) detect
@@ -129,7 +145,7 @@ and their limits.
 ## 6. Development stages
 
 1. SpaceCore: geometry, clearance engine, fit rules, catalogue, persistence,
-   with 26 unit tests (run on Linux and macOS in CI). **Done.**
+   with 31 unit tests (run on Linux and macOS in CI). **Done.**
 2. Product JSON with official dimensions and validator. **Done.**
 3. AR placement: LiDAR session, reticle footprint, anchoring, drag/rotate,
    no scaling, reset/remove, tracking feedback, recalibrate. **Done.**

@@ -60,6 +60,35 @@ enum MeshObstacleExtractor {
         return ObstacleMesh(id: anchor.identifier.uuidString, source: .lidarMesh, triangles: triangles, classes: classes)
     }
 
+    /// A vertical plane ARKit fitted to the LiDAR data (usually a wall).
+    /// Its polygon is flat, so it is a less noisy estimate of the wall than
+    /// the raw mesh near it.
+    static func obstacle(from plane: ARPlaneAnchor) -> ObstacleMesh {
+        let geometry = plane.geometry
+        let world = geometry.vertices.map { v -> Vec3 in
+            let w = plane.transform * SIMD4<Float>(v, 1)
+            return Vec3(metres: SIMD3<Float>(w.x, w.y, w.z))
+        }
+        let indices = geometry.triangleIndices
+        var triangles: [Triangle] = []
+        var i = 0
+        while i + 2 < indices.count {
+            let a = Int(indices[i]), b = Int(indices[i + 1]), c = Int(indices[i + 2])
+            if a < world.count, b < world.count, c < world.count {
+                triangles.append(Triangle(world[a], world[b], world[c]))
+            }
+            i += 3
+        }
+        let cls: SurfaceClass
+        switch plane.classification {
+        case .wall: cls = .wall
+        case .door: cls = .door
+        case .window: cls = .window
+        default: cls = .unclassified
+        }
+        return ObstacleMesh(id: "plane-\(plane.identifier.uuidString)", source: .plane, triangles: triangles, surfaceClass: cls)
+    }
+
     static func surfaceClass(_ c: ARMeshClassification) -> SurfaceClass {
         switch c {
         case .wall: return .wall

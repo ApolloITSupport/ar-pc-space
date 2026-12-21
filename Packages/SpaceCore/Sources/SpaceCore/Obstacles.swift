@@ -41,19 +41,25 @@ public enum RoomConfidence: String, Codable, Sendable, Hashable {
 public enum ObstacleSource: Hashable, Sendable, Codable {
     /// Live LiDAR scene-reconstruction mesh (ARKit `ARMeshAnchor`).
     case lidarMesh
+    /// A plane ARKit fitted to LiDAR data (e.g. a wall). Flatter and less
+    /// noisy than the raw mesh, so preferred where it agrees with the mesh.
+    case plane
     /// A RoomPlan parametric element (walls are planes, furniture is boxes).
     case roomPlan(RoomConfidence)
     /// Another virtual product placed by the user.
     case virtualItem(UUID)
 
     public var isMeasuredSensorData: Bool {
-        if case .lidarMesh = self { return true }
-        return false
+        switch self {
+        case .lidarMesh, .plane: return true
+        default: return false
+        }
     }
 
     public var displayName: String {
         switch self {
         case .lidarMesh: return "LiDAR mesh"
+        case .plane: return "LiDAR plane"
         case .roomPlan(let c): return "Room scan (\(c.rawValue) confidence)"
         case .virtualItem: return "Placed item"
         }
@@ -132,7 +138,13 @@ public struct ObstacleHit: Sendable {
 
 public enum ObstacleRaycaster {
     /// Nearest hit along `ray` within `maxDistance`, or nil.
-    public static func cast(_ ray: Ray, into meshes: [ObstacleMesh], maxDistance: Double) -> ObstacleHit? {
+    ///
+    /// `minIncidenceCosine` ignores triangles the ray only grazes (|cos| of
+    /// the angle between ray and surface normal below the threshold). Grazing
+    /// hits on noisy LiDAR surfaces, such as a bumpy floor under a horizontal
+    /// ray, are not real obstructions.
+    public static func cast(_ ray: Ray, into meshes: [ObstacleMesh], maxDistance: Double,
+                            minIncidenceCosine: Double = 0) -> ObstacleHit? {
         var best: ObstacleHit?
         var bestT = maxDistance
         for mesh in meshes {
@@ -141,8 +153,10 @@ public enum ObstacleRaycaster {
                   entry <= bestT else { continue }
             for (i, tri) in mesh.triangles.enumerated() {
                 if let t = tri.intersect(ray, maxDistance: bestT) {
+                    let normal = tri.normal
+                    if minIncidenceCosine > 0, abs(normal.dot(ray.direction)) < minIncidenceCosine { continue }
                     bestT = t
-                    best = ObstacleHit(distance: t, point: ray.point(at: t), normal: tri.normal,
+                    best = ObstacleHit(distance: t, point: ray.point(at: t), normal: normal,
                                        surfaceClass: mesh.classes[i], source: mesh.source, label: mesh.label)
                 }
             }

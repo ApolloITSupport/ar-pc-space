@@ -167,6 +167,11 @@ struct ClearanceList: View {
     private func detail(for fc: FaceClearance, required: Millimetres) -> String? {
         var parts: [String] = []
         if let cls = fc.nearestClass { parts.append(fc.nearestLabel?.capitalized ?? cls.displayName) }
+        if fc.method == .planeFit, let noise = fc.noise {
+            parts.append("±\(max(1, Int(noise.rounded()))) mm")
+        } else if fc.method == .nearestHit {
+            parts.append("nearest point")
+        }
         if required > 0 { parts.append("want \(LengthFormat.mm(required))") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }

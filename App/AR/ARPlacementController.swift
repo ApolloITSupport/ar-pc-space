@@ -45,6 +45,10 @@ final class ARPlacementController: NSObject, ObservableObject {
     @Published var pendingProduct: ProductSpec? { didSet { rebuildReticle() } }
     @Published private(set) var relocalization: RelocalizationState = .notApplicable
     @Published var toast: String?
+    /// Point-to-point measuring mode (for checking LiDAR against a tape).
+    @Published var isMeasuring = false { didSet { if !isMeasuring { clearMeasurement() } } }
+    @Published private(set) var measurePointCount = 0
+    @Published private(set) var measuredDistanceMM: Double?
 
     // MARK: Dependencies
 
@@ -84,6 +88,10 @@ final class ARPlacementController: NSObject, ObservableObject {
     /// New anchor id → item id, waiting for ARKit to add the anchor.
     private var pendingReanchors: [UUID: UUID] = [:]
     private var meshCache: [UUID: ObstacleMesh] = [:]
+    /// Vertical planes ARKit fitted to LiDAR data (walls).
+    private var planeCache: [UUID: ObstacleMesh] = [:]
+    private let measureAnchor = AnchorEntity(world: .zero)
+    private var measurePoints: [SIMD3<Float>] = []
     private var dirtyMeshes: [UUID: ARMeshAnchor] = [:]
     private var roomObstacles: [ObstacleMesh] = []
     private var pendingRestore: [Placement] = []
@@ -107,6 +115,7 @@ final class ARPlacementController: NSObject, ObservableObject {
         arView.session.delegate = self
         arView.renderOptions.insert(.disableMotionBlur)
         arView.scene.addAnchor(reticleAnchor)
+        arView.scene.addAnchor(measureAnchor)
         roomObstacles = context.roomModel?.obstacles() ?? []
         pendingRestore = context.placements
         if let id = context.initialProductID, let p = catalog.product(id: id) {
@@ -170,7 +179,9 @@ final class ARPlacementController: NSObject, ObservableObject {
     func recalibrate() {
         removeAll()
         meshCache.removeAll()
+        planeCache.removeAll()
         dirtyMeshes.removeAll()
+        isMeasuring = false
         pendingRestore.removeAll()
         roomObstacles.removeAll()
         relocalization = .notApplicable
@@ -466,6 +477,10 @@ final class ARPlacementController: NSObject, ObservableObject {
 
     @objc private func handleTap(_ g: UITapGestureRecognizer) {
         let point = g.location(in: arView)
+        if isMeasuring {
+            addMeasurePoint(at: point)
+            return
+        }
         if let id = itemID(at: point) {
             selectedID = id
             isPlacing = false
@@ -524,10 +539,67 @@ final class ARPlacementController: NSObject, ObservableObject {
         }
     }
 
+    // MARK: Measure tool
+
+    /// World point on the LiDAR geometry under a screen point: the same mesh
+    /// and planes the clearance engine measures against, so comparing this
+    /// with a tape measure validates the clearance values directly.
+    private func surfacePoint(at point: CGPoint) -> SIMD3<Float>? {
+        if let ray = arView.ray(through: point) {
+            let r = Ray(origin: Vec3(metres: ray.origin),
+                        direction: Vec3(Double(ray.direction.x), Double(ray.direction.y), Double(ray.direction.z)))
+            let engine = ClearanceEngine()
+            if let hit = engine.castPreferringPlanes(r, others: Array(meshCache.values), planes: Array(planeCache.values)) {
+                return hit.point.metres
+            }
+        }
+        return arView.raycast(from: point, allowing: .estimatedPlane, alignment: .any).first?.worldTransform.translation
+    }
+
+    private func addMeasurePoint(at point: CGPoint) {
+        processDirtyMeshes()
+        guard let p = surfacePoint(at: point) else {
+            toast = "No surface there yet. Scan it first."
+            return
+        }
+        if measurePoints.count >= 2 { measurePoints.removeAll() }
+        measurePoints.append(p)
+        measurePointCount = measurePoints.count
+        rebuildMeasurement()
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    func clearMeasurement() {
+        measurePoints.removeAll()
+        measurePointCount = 0
+        measuredDistanceMM = nil
+        rebuildMeasurement()
+    }
+
+    private func rebuildMeasurement() {
+        for child in Array(measureAnchor.children) { child.removeFromParent() }
+        let color = UIColor(red: 0.98, green: 0.72, blue: 0.42, alpha: 1)
+        for p in measurePoints {
+            let dot = ModelEntity(mesh: .generateSphere(radius: 0.006), materials: [UnlitMaterial(color: color)])
+            dot.position = p
+            measureAnchor.addChild(dot)
+        }
+        guard measurePoints.count == 2 else {
+            measuredDistanceMM = nil
+            return
+        }
+        let a = measurePoints[0], b = measurePoints[1]
+        let mm = Double(simd_distance(a, b)) * 1000
+        measuredDistanceMM = mm
+        measureAnchor.addChild(MeasurementGuides.line(from: a, to: b, thickness: 0.003, color: color))
+        measureAnchor.addChild(MeasurementGuides.label(LengthFormat.mm(mm), at: (a + b) / 2 + SIMD3<Float>(0, 0.03, 0),
+                                                       color: .white))
+    }
+
     // MARK: Clearance evaluation
 
     private func obstacles(excluding itemID: UUID) -> [ObstacleMesh] {
-        var result = Array(meshCache.values) + roomObstacles
+        var result = Array(meshCache.values) + Array(planeCache.values) + roomObstacles
         for other in placed.values where other.id != itemID {
             result.append(.box(other.box, id: other.id.uuidString, source: .virtualItem(other.id),
                                surfaceClass: .virtualItem, label: other.product.shortName))
@@ -617,6 +689,16 @@ final class ARPlacementController: NSObject, ObservableObject {
         toast = "Saved placements restored. Check they line up with the room before trusting measurements."
     }
 
+    fileprivate func updatePlane(_ plane: ARPlaneAnchor) {
+        // Only vertical planes: horizontal surfaces are handled by the mesh
+        // and placement raycasts.
+        guard hasLiDAR, plane.alignment == .vertical else { return }
+        switch plane.classification {
+        case .wall, .door, .window, .none: planeCache[plane.identifier] = MeshObstacleExtractor.obstacle(from: plane)
+        default: planeCache[plane.identifier] = nil
+        }
+    }
+
     fileprivate func handleFrame(tracking state: ARCamera.TrackingState, mapping status: ARFrame.WorldMappingStatus) {
         let newTracking = TrackingStatus(state)
         if newTracking != tracking { tracking = newTracking }
@@ -652,6 +734,8 @@ extension ARPlacementController: ARSessionDelegate {
             for anchor in anchors {
                 if let mesh = anchor as? ARMeshAnchor {
                     dirtyMeshes[mesh.identifier] = mesh
+                } else if let plane = anchor as? ARPlaneAnchor {
+                    updatePlane(plane)
                 } else if let itemID = pendingReanchors.removeValue(forKey: anchor.identifier) {
                     completeReanchor(itemID: itemID, newAnchor: anchor)
                 }
@@ -664,6 +748,8 @@ extension ARPlacementController: ARSessionDelegate {
             for anchor in anchors {
                 if let mesh = anchor as? ARMeshAnchor {
                     dirtyMeshes[mesh.identifier] = mesh
+                } else if let plane = anchor as? ARPlaneAnchor {
+                    updatePlane(plane)
                 } else if let id = selectedID, let item = placed[id], item.anchor.identifier == anchor.identifier {
                     // ARKit moved our anchor while refining its map: report the
                     // correction so the user knows tracking drift was corrected.
@@ -676,9 +762,10 @@ extension ARPlacementController: ARSessionDelegate {
 
     nonisolated func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
         MainActor.assumeIsolated {
-            for anchor in anchors where anchor is ARMeshAnchor {
+            for anchor in anchors {
                 meshCache[anchor.identifier] = nil
                 dirtyMeshes[anchor.identifier] = nil
+                planeCache[anchor.identifier] = nil
             }
         }
     }

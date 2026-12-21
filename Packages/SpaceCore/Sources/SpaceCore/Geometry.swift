@@ -313,7 +313,9 @@ public struct OrientedBox: Hashable, Sendable {
     }
 
     /// Evenly spaced sample points on a face (box-local), inset from the edges.
-    public func faceSamplesLocal(_ face: BoxFace, perAxis: Int, inset: Double) -> [Vec3] {
+    /// `bottomInset` (if given) replaces `inset` at the bottom edge of
+    /// vertical faces, keeping samples clear of the supporting surface.
+    public func faceSamplesLocal(_ face: BoxFace, perAxis: Int, inset: Double, bottomInset: Double? = nil) -> [Vec3] {
         let n = face.localNormal
         let h = halfExtents
         // The two in-plane axes.
@@ -328,12 +330,14 @@ public struct OrientedBox: Hashable, Sendable {
         for i in 0..<count {
             for j in 0..<count {
                 var p = Vec3(n.x * h.x, n.y * h.y, n.z * h.z)
-                let ext0 = Swift.max(0, h[axes.0] - inset)
-                let ext1 = Swift.max(0, h[axes.1] - inset)
-                let f0 = count == 1 ? 0.0 : (Double(i) / Double(count - 1)) * 2 - 1
-                let f1 = count == 1 ? 0.0 : (Double(j) / Double(count - 1)) * 2 - 1
-                p[axes.0] = f0 * ext0
-                p[axes.1] = f1 * ext1
+                let t0 = count == 1 ? 0.5 : Double(i) / Double(count - 1)
+                let t1 = count == 1 ? 0.5 : Double(j) / Double(count - 1)
+                let lo0 = -h[axes.0] + inset, hi0 = h[axes.0] - inset
+                // axes.1 is Y for vertical faces: apply the bottom inset there.
+                let bottom = (axes.1 == 1 ? (bottomInset ?? inset) : inset)
+                let lo1 = -h[axes.1] + bottom, hi1 = h[axes.1] - inset
+                p[axes.0] = lo0 <= hi0 ? lo0 + (hi0 - lo0) * t0 : 0
+                p[axes.1] = lo1 <= hi1 ? lo1 + (hi1 - lo1) * t1 : (lo1 + hi1) / 2
                 samples.append(p)
             }
         }
