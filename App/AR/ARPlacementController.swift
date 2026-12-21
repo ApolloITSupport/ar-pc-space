@@ -49,6 +49,19 @@ final class ARPlacementController: NSObject, ObservableObject {
     @Published var isMeasuring = false { didSet { if !isMeasuring { clearMeasurement() } } }
     @Published private(set) var measurePointCount = 0
     @Published private(set) var measuredDistanceMM: Double?
+    /// A point is being captured (depth sampled over a few frames).
+    @Published private(set) var isCapturingPoint = false
+    /// Tape-measure comparisons the user entered.
+    @Published private(set) var accuracyLog: [AccuracyEntry] = []
+    struct AccuracyEntry: Identifiable {
+        let id = UUID()
+        let appMM: Double
+        let tapeMM: Double
+        let cameraDistanceMM: Double
+        let sources: String
+        let tracking: String
+        var errorMM: Double { appMM - tapeMM }
+    }
     /// Live distance from the first point to the surface under the crosshair.
     @Published private(set) var liveMeasureMM: Double?
     /// What the current gesture is doing, for on-screen hints.
@@ -110,9 +123,13 @@ final class ARPlacementController: NSObject, ObservableObject {
     private var isEvaluating = false
     private var dragMode: DragMode?
     private var twistYaw: Double = 0
+    private var twistPosition = Vec3.zero
+    private var isTwisting = false
     private var reanchorTask: Task<Void, Never>?
     private let snapper = PlacementSnapper()
     private var measurePreview: SIMD3<Float>?
+    private var measureSources: [String] = []
+    private var pointCapture: PointCapture?
     private var sawRelocalizing = false
     private var started = false
     private var lastAppliedSettings: (Bool, Bool, Bool, Bool)?
@@ -176,6 +193,11 @@ final class ARPlacementController: NSObject, ObservableObject {
         } else if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
             config.sceneReconstruction = .mesh
         }
+        // Per-frame LiDAR depth: used by the Measure tool, which is more
+        // precise than the fused mesh at edges and on small objects.
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth) {
+            config.frameSemantics.insert(.smoothedSceneDepth)
+        }
         if !reset, let map = context.worldMap {
             config.initialWorldMap = map
             relocalization = .relocalizing
@@ -225,7 +247,8 @@ final class ARPlacementController: NSObject, ObservableObject {
         MeasurementGuides.orientBillboards(in: arView.scene, cameraPosition: arView.cameraTransform.translation)
         if isPlacing { updateReticle() } else if reticleAnchor.isEnabled { reticleAnchor.isEnabled = false }
         timeSinceEvaluation += deltaTime
-        if isMeasuring, measurePoints.count == 1, frameCounter % 3 == 0 { updateMeasurePreview() }
+        if pointCapture != nil { continuePointCapture() }
+        if isMeasuring, pointCapture == nil, measurePoints.count == 1, frameCounter % 3 == 0 { updateMeasurePreview() }
         // Live values while dragging; slower when idle.
         if timeSinceEvaluation >= (interaction != nil ? 0.15 : 0.25) {
             timeSinceEvaluation = 0
@@ -507,11 +530,13 @@ final class ARPlacementController: NSObject, ObservableObject {
 
     /// What a one-finger drag is doing.
     private enum DragMode {
-        /// Moving on a horizontal surface at height `surfaceY`, keeping the
-        /// finger's offset from the footprint centre.
+        /// Moving at a fixed height (the surface the item stands on), keeping
+        /// the finger's offset from the footprint centre.
         case move(offset: SIMD3<Float>, surfaceY: Float)
-        /// Turning around the footprint centre like a turntable.
-        case rotate(startAngle: Float, startYaw: Double)
+        /// Turning: the finger's screen angle around the item's on-screen
+        /// centre drives the yaw. Screen space stays stable even when a desk
+        /// is seen almost edge-on, where floor-plane angles jump wildly.
+        case rotate(lastScreenAngle: CGFloat, yaw: Double)
     }
 
     func installGestures() {
@@ -549,17 +574,23 @@ final class ARPlacementController: NSObject, ObservableObject {
     }
 
     /// Where the camera ray through a screen point meets the horizontal plane
-    /// at height `y`. Exact and jitter-free, unlike a fresh raycast per frame.
+    /// at height `y`. Nil when the ray is nearly parallel to the plane (a
+    /// desk seen edge-on) or the point is unreasonably far away: those are
+    /// the cases that used to fling the item off screen.
     private func pointOnHorizontalPlane(_ screen: CGPoint, y: Float) -> SIMD3<Float>? {
-        guard let ray = arView.ray(through: screen), abs(ray.direction.y) > 1e-3 else { return nil }
+        guard let ray = arView.ray(through: screen), abs(ray.direction.y) > 0.08 else { return nil }
         let t = (y - ray.origin.y) / ray.direction.y
-        guard t > 0, t < 15 else { return nil }
+        guard t > 0, t < 5 else { return nil }
         return ray.origin + ray.direction * t
     }
 
-    /// Angle of a floor point around a centre, in the same convention as yaw.
-    private func angle(of p: SIMD3<Float>, around c: SIMD3<Float>) -> Float {
-        atan2(p.x - c.x, p.z - c.z)
+    /// Screen angle of a touch around the item's projected centre.
+    private func screenAngle(_ point: CGPoint, around item: PlacedItem) -> CGFloat? {
+        let c = item.box.center.metres
+        guard let centre = arView.project(c) else { return nil }
+        let dx = point.x - centre.x, dy = point.y - centre.y
+        guard dx * dx + dy * dy > 400 else { return nil } // 20 pt dead zone
+        return atan2(dy, dx)
     }
 
     /// Whether a floor point lies on the item's footprint, with a margin so a
@@ -571,53 +602,61 @@ final class ARPlacementController: NSObject, ObservableObject {
     }
 
     @objc private func handlePan(_ g: UIPanGestureRecognizer) {
-        guard !isPlacing, !isMeasuring, let id = selectedID, placed[id] != nil else { return }
+        guard !isPlacing, !isMeasuring, !isTwisting, let id = selectedID, placed[id] != nil else { return }
         let point = g.location(in: arView)
         switch g.state {
         case .began:
             if let touched = itemID(at: point), touched != id { selectedID = touched }
             guard let item = placed[selectedID ?? id] else { return }
             let base = item.pose.position.metres
-            let onModel = itemID(at: point) == item.id
-            guard let floor = pointOnHorizontalPlane(point, y: base.y) else { return }
-            if onModel || footprintContains(item, floor, margin: 100) {
+            let floor = pointOnHorizontalPlane(point, y: base.y)
+            // Touching the case (or right at its base) moves it; touching
+            // anywhere else, including the ring, turns it.
+            if itemID(at: point) == item.id || floor.map({ footprintContains(item, $0, margin: 30) }) == true,
+               let floor {
                 dragMode = .move(offset: SIMD3<Float>(base.x - floor.x, 0, base.z - floor.z), surfaceY: base.y)
                 interaction = .moving
-            } else {
-                dragMode = .rotate(startAngle: angle(of: floor, around: base), startYaw: item.pose.yaw)
+            } else if let angle = screenAngle(point, around: item) {
+                dragMode = .rotate(lastScreenAngle: angle, yaw: item.pose.yaw)
                 interaction = .rotating
+            } else {
+                return
             }
             refreshGuides(item)
         case .changed:
             guard let mode = dragMode, let item = placed[selectedID ?? id] else { return }
             switch mode {
-            case .move(let offset, var surfaceY):
-                // Follow a real surface change under the finger (floor ↔ desk),
-                // but only to a detected plane: its height is exact.
-                if let hit = arView.raycast(from: point, allowing: .existingPlaneGeometry, alignment: .horizontal).first {
-                    let y = hit.worldTransform.translation.y
-                    if abs(y - surfaceY) > 0.03 {
-                        surfaceY = y
-                        dragMode = .move(offset: offset, surfaceY: y)
-                    }
-                }
+            case .move(let offset, let surfaceY):
+                // Height stays on the surface the item stands on while
+                // dragging: following whatever is under the finger dropped
+                // the case off the desk whenever the finger passed its edge.
                 guard let floor = pointOnHorizontalPlane(point, y: surfaceY) else { return }
                 var pose = item.pose
-                pose.position = Vec3(metres: floor + offset)
+                let target = floor + offset
+                // Ignore single-frame jumps (tracking hiccups).
+                guard simd_distance(target, pose.position.metres) < 0.5 else { return }
+                pose.position = Vec3(metres: target)
                 applySnapped(pose, to: item, moving: true)
-            case .rotate(let startAngle, let startYaw):
-                let c = item.pose.position.metres
-                guard let floor = pointOnHorizontalPlane(point, y: c.y),
-                      simd_distance(SIMD2(floor.x, floor.z), SIMD2(c.x, c.z)) > 0.05 else { return }
+            case .rotate(let last, var yaw):
+                guard let angle = screenAngle(point, around: item) else { return }
+                var delta = angle - last
+                if delta > .pi { delta -= 2 * .pi }
+                if delta < -.pi { delta += 2 * .pi }
+                // Clockwise on screen is clockwise seen from above (negative yaw).
+                yaw -= Double(delta)
+                dragMode = .rotate(lastScreenAngle: angle, yaw: yaw)
                 var pose = item.pose
-                pose.yaw = startYaw + Double(angle(of: floor, around: c) - startAngle)
+                pose.yaw = yaw
                 applySnapped(pose, to: item, moving: false)
             }
         case .ended, .cancelled, .failed:
+            let wasMoving: Bool
+            if case .move = dragMode { wasMoving = true } else { wasMoving = false }
             dragMode = nil
             interaction = nil
             clearSnapStatusSoon()
             if let item = placed[selectedID ?? id] {
+                if wasMoving { settleOnSurface(item) }
                 reanchor(item)
                 refreshGuides(item)
             }
@@ -631,16 +670,28 @@ final class ARPlacementController: NSObject, ObservableObject {
         guard !isMeasuring, let id = selectedID, let item = placed[id] else { return }
         switch g.state {
         case .began:
+            // A twist takes over from any one-finger drag that started with
+            // the first finger, so the case never moves while twisting.
+            isTwisting = true
+            if case .move(_, let surfaceY) = dragMode {
+                var pose = item.pose
+                pose.position.y = Double(surfaceY) * 1000
+                setWorldPose(item, pose)
+            }
+            dragMode = nil
             twistYaw = item.pose.yaw
+            twistPosition = item.pose.position
             interaction = .rotating
             refreshGuides(item)
         case .changed:
             twistYaw -= Double(g.rotation)
             g.rotation = 0
             var pose = item.pose
+            pose.position = twistPosition
             pose.yaw = twistYaw
             applySnapped(pose, to: item, moving: false)
-        case .ended, .cancelled:
+        case .ended, .cancelled, .failed:
+            isTwisting = false
             interaction = nil
             clearSnapStatusSoon()
             reanchor(item)
@@ -649,6 +700,32 @@ final class ARPlacementController: NSObject, ObservableObject {
         default:
             break
         }
+    }
+
+    /// After a move, put the item on the surface under its centre: so it
+    /// drops onto the floor when dragged off a desk, or sits on the desk when
+    /// it sank a little. Uses the LiDAR mesh as well as planes, because desk
+    /// planes are often only partly detected.
+    private func settleOnSurface(_ item: PlacedItem) {
+        processDirtyMeshes()
+        let base = item.pose.position
+        let origin = base + Vec3(0, 100, 0)
+        let down = Ray(origin: origin, direction: Vec3(0, -1, 0))
+        var candidates: [Double] = []
+        if let hit = ObstacleRaycaster.cast(down, into: Array(meshCache.values), maxDistance: 2500) {
+            candidates.append(hit.point.y)
+        }
+        let query = ARRaycastQuery(origin: origin.metres, direction: SIMD3<Float>(0, -1, 0),
+                                   allowing: .existingPlaneGeometry, alignment: .horizontal)
+        if let hit = arView.session.raycast(query).first {
+            candidates.append(Double(hit.worldTransform.translation.y) * 1000)
+        }
+        // The highest surface under the centre is what it stands on.
+        guard let surface = candidates.max(), abs(surface - base.y) > 40 else { return }
+        var pose = item.pose
+        pose.position.y = surface
+        setWorldPose(item, pose)
+        toast = surface < base.y ? "Moved down onto the surface below." : "Lifted onto the surface."
     }
 
     // MARK: Snapping
@@ -789,23 +866,168 @@ final class ARPlacementController: NSObject, ObservableObject {
         rebuildMeasurement()
     }
 
+    /// Starts capturing a point: LiDAR depth under the screen point is
+    /// sampled over the next frames and combined, which averages out the
+    /// sensor's per-frame noise.
     private func addMeasurePoint(at point: CGPoint) {
+        guard pointCapture == nil else { return }
         processDirtyMeshes()
-        guard let p = surfacePoint(at: point) else {
-            toast = "No surface there yet. Scan it first."
+        pointCapture = PointCapture(screen: point)
+        isCapturingPoint = true
+    }
+
+    private struct PointCapture {
+        let screen: CGPoint
+        var samples: [SIMD3<Float>] = []
+        var frames = 0
+    }
+
+    /// Called every frame while a point is being captured.
+    private func continuePointCapture() {
+        guard var capture = pointCapture else { return }
+        capture.frames += 1
+        if let frame = arView.session.currentFrame, let p = depthPoint(at: capture.screen, frame: frame) {
+            capture.samples.append(p)
+        }
+        pointCapture = capture
+        guard capture.samples.count >= 12 || capture.frames >= 30 else { return }
+        pointCapture = nil
+        isCapturingPoint = false
+
+        var result: SIMD3<Float>?
+        var source = "mesh"
+        if capture.samples.count >= 4 {
+            // Per-axis median: robust to a stray frame.
+            func median(_ v: [Float]) -> Float { let s = v.sorted(); return s[s.count / 2] }
+            let depth = SIMD3<Float>(median(capture.samples.map(\.x)), median(capture.samples.map(\.y)),
+                                     median(capture.samples.map(\.z)))
+            result = depth
+            source = "LiDAR depth"
+            // A detected plane at the same spot is fitted to far more data:
+            // prefer it when it agrees with the depth reading.
+            if let ray = arView.ray(through: capture.screen),
+               let planeHit = ObstacleRaycaster.cast(
+                   Ray(origin: Vec3(metres: ray.origin),
+                       direction: Vec3(Double(ray.direction.x), Double(ray.direction.y), Double(ray.direction.z))),
+                   into: Array(planeCache.values), maxDistance: 6000),
+               simd_distance(planeHit.point.metres, depth) < 0.02 {
+                result = planeHit.point.metres
+                source = "wall plane"
+            }
+        }
+        if result == nil { result = surfacePoint(at: capture.screen) }
+        guard let p = result else {
+            toast = "No surface there yet. Scan it first, from 0.5–1.5 m away."
             return
         }
-        if measurePoints.count >= 2 { measurePoints.removeAll() }
+        if measurePoints.count >= 2 { measurePoints.removeAll(); measureSources.removeAll() }
         measurePoints.append(p)
+        measureSources.append(source)
         measurePointCount = measurePoints.count
         measurePreview = nil
         liveMeasureMM = nil
         rebuildMeasurement()
-        UISelectionFeedbackGenerator().selectionChanged()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    /// World point from the LiDAR depth map under a screen point: the median
+    /// of the high-confidence depth pixels in a small patch, unprojected with
+    /// the camera intrinsics.
+    private func depthPoint(at screen: CGPoint, frame: ARFrame) -> SIMD3<Float>? {
+        guard let depthData = frame.smoothedSceneDepth ?? frame.sceneDepth else { return nil }
+        let depthMap = depthData.depthMap
+        let viewSize = arView.bounds.size
+        guard viewSize.width > 0, viewSize.height > 0 else { return nil }
+        let orientation = arView.window?.windowScene?.interfaceOrientation ?? .portrait
+        let toImage = frame.displayTransform(for: orientation, viewportSize: viewSize).inverted()
+        let n = CGPoint(x: screen.x / viewSize.width, y: screen.y / viewSize.height).applying(toImage)
+        guard (0...1).contains(n.x), (0...1).contains(n.y) else { return nil }
+
+        let width = CVPixelBufferGetWidth(depthMap), height = CVPixelBufferGetHeight(depthMap)
+        let u = Float(n.x) * Float(width), v = Float(n.y) * Float(height)
+        let cx = Int(u), cy = Int(v)
+
+        CVPixelBufferLockBaseAddress(depthMap, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(depthMap, .readOnly) }
+        guard let depthBase = CVPixelBufferGetBaseAddress(depthMap) else { return nil }
+        let depthRow = CVPixelBufferGetBytesPerRow(depthMap)
+
+        var confidenceBase: UnsafeMutableRawPointer?
+        var confidenceRow = 0
+        let confidenceMap = depthData.confidenceMap
+        if let confidenceMap {
+            CVPixelBufferLockBaseAddress(confidenceMap, .readOnly)
+            confidenceBase = CVPixelBufferGetBaseAddress(confidenceMap)
+            confidenceRow = CVPixelBufferGetBytesPerRow(confidenceMap)
+        }
+        defer { if let confidenceMap { CVPixelBufferUnlockBaseAddress(confidenceMap, .readOnly) } }
+
+        var depths: [Float] = []
+        for y in max(0, cy - 2)...min(height - 1, cy + 2) {
+            for x in max(0, cx - 2)...min(width - 1, cx + 2) {
+                if let confidenceBase {
+                    let c = confidenceBase.advanced(by: y * confidenceRow + x).load(as: UInt8.self)
+                    guard c >= UInt8(ARConfidenceLevel.high.rawValue) else { continue }
+                }
+                let d = depthBase.advanced(by: y * depthRow + x * MemoryLayout<Float32>.size).load(as: Float32.self)
+                if d.isFinite, d > 0.1, d < 5 { depths.append(d) }
+            }
+        }
+        guard depths.count >= 5 else { return nil }
+        let d = depths.sorted()[depths.count / 2]
+
+        // Intrinsics are for the captured image; scale them to the depth map.
+        let k = frame.camera.intrinsics
+        let res = frame.camera.imageResolution
+        let sx = Float(width) / Float(res.width), sy = Float(height) / Float(res.height)
+        let fx = k[0][0] * sx, fy = k[1][1] * sy, ox = k[2][0] * sx, oy = k[2][1] * sy
+        // Camera space: x right, y up, looking down −z (image y points down).
+        let local = SIMD4<Float>((u - ox) * d / fx, -(v - oy) * d / fy, -d, 1)
+        let world = frame.camera.transform * local
+        return SIMD3<Float>(world.x, world.y, world.z)
+    }
+
+    // MARK: Accuracy log
+
+    /// Records a tape-measure comparison for the current measurement.
+    func logTapeMeasurement(_ tapeMM: Double) {
+        guard let app = measuredDistanceMM, measurePoints.count == 2 else { return }
+        let cam = arView.cameraTransform.translation
+        let mid = (measurePoints[0] + measurePoints[1]) / 2
+        accuracyLog.append(AccuracyEntry(appMM: app, tapeMM: tapeMM,
+                                         cameraDistanceMM: Double(simd_distance(cam, mid)) * 1000,
+                                         sources: measureSources.joined(separator: " → "),
+                                         tracking: tracking.title))
+    }
+
+    func clearAccuracyLog() { accuracyLog.removeAll() }
+
+    /// Plain-text summary to paste into a message.
+    var accuracyReport: String {
+        var lines = ["PC Space accuracy check (\(accuracyLog.count) measurements)"]
+        for (i, e) in accuracyLog.enumerated() {
+            lines.append(String(format: "%d. app %.0f mm, tape %.0f mm, error %+.0f mm, from %.1f m, %@, %@",
+                                i + 1, e.appMM, e.tapeMM, e.errorMM, e.cameraDistanceMM / 1000, e.sources, e.tracking))
+        }
+        if !accuracyLog.isEmpty {
+            let errors = accuracyLog.map(\.errorMM)
+            let mean = errors.reduce(0, +) / Double(errors.count)
+            let meanAbs = errors.map(abs).reduce(0, +) / Double(errors.count)
+            lines.append(String(format: "Mean error %+.1f mm, mean absolute error %.1f mm", mean, meanAbs))
+        }
+        if let r = report {
+            lines.append("Clearances: " + r.faces.map { f in
+                "\(f.face.rawValue) \(f.distance.map { String(format: "%.0f", $0) } ?? "-") (\(f.confidence.rawValue))"
+            }.joined(separator: ", "))
+        }
+        return lines.joined(separator: "\n")
     }
 
     func clearMeasurement() {
         measurePoints.removeAll()
+        measureSources.removeAll()
+        pointCapture = nil
+        isCapturingPoint = false
         measurePreview = nil
         liveMeasureMM = nil
         measurePointCount = 0

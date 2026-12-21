@@ -20,7 +20,7 @@ The first product is the **Montech XR WOOD (White)** at Montech's official
 |---|---|
 | **AR placement** | LiDAR scene mesh with classification, floor and desk detection, a footprint preview at exact size, tap to place, drag the case to move it (follows floor ↔ desk height), drag on the ring around it or twist with two fingers to rotate, **snapping** (squares the case up with a nearby wall and pulls a side flush or to its wanted gap, with a haptic tick), a fine-adjust pad (1–50 mm steps along the case's own sides, ±1° turns), align rear to the nearest wall at your wanted gap, reset placement, remove, several products at once. There is **no scale gesture**: models always stay 1:1 |
 | **Measurements** | W, H and D labels in mm and cm on 3D dimension lines; clearance lines from each face; left, right, front, rear and above clearances; nearest wall; nearest object; support check (overhanging desk edge); collision check; fit verdict against your wanted clearances |
-| **Measure tool** | Aim a crosshair (or tap) at two points to measure between them, with a live reading, on the same LiDAR surfaces the clearances use, to check the app against a tape measure |
+| **Measure tool** | Aim a crosshair (or tap) at two points to measure between them. Each point is the median of ~12 frames of high-confidence LiDAR depth (snapped to a wall plane when they agree). Type in your tape value to log the error, and share the report |
 | **Honesty** | Confidence badges on every value, a tracking quality pill, the anchor drift ARKit corrected, measurements paused when tracking is limited, Recalibrate |
 | **Room scanning** | RoomPlan captures walls, floor, doors, windows and furniture. Saved with an ARKit world map, a USDZ export and the raw RoomPlan JSON |
 | **Saved spaces** | Place cases in a saved room in 3D without re-scanning; reopen it in AR (relocalises and restores placements); multiple layouts; ranked comparison of placements |
@@ -143,8 +143,10 @@ with OpenSSL on Windows.
 1. **Start AR placement.** Move the phone slowly until the footprint outline
    appears on the floor or desk. The label says which surface was detected.
 2. **Place here.** The case appears at full size, facing you.
-   - **Move:** drag the case.
-   - **Rotate:** drag on the orange ring around it, or twist with two fingers.
+   - **Move:** drag the case. It stays on the surface it stands on while you
+     drag; let go past a desk edge and it settles onto the floor below.
+   - **Rotate:** drag anywhere off the case (circling the orange ring), or
+     twist with two fingers. The case never moves while it turns.
    - **Snapping** (on by default, in the ⚙︎ menu): near a wall the case squares up
      with it, and a side within 4 cm of touching the wall, or of its wanted
      gap, snaps to that position. A haptic tick and a green label tell you.

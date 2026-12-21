@@ -25,6 +25,8 @@ private struct ARPlacementSessionView: View {
     @State private var showRecalibrateConfirm = false
     @State private var showFineAdjust = false
     @State private var nudgeStep: Double = 5
+    @State private var tapeText = ""
+    @FocusState private var tapeFocused: Bool
 
     init(catalog: CatalogStore, settings: SettingsStore, context: ARLaunchContext) {
         _controller = StateObject(wrappedValue: ARPlacementController(catalog: catalog, settings: settings, context: context))
@@ -217,17 +219,69 @@ private struct ARPlacementSessionView: View {
             Button {
                 controller.addMeasurePointAtCrosshair()
             } label: {
-                Label("Add point", systemImage: "plus.circle.fill")
+                Label(controller.isCapturingPoint ? "Hold still…" : "Add point",
+                      systemImage: controller.isCapturingPoint ? "hourglass" : "plus.circle.fill")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            Text("Points land on the same LiDAR surfaces the clearance values use, so this checks them against your tape measure. You can also tap the screen. For best results, hold the phone 0.5–1.5 m away and aim straight at each surface.")
+            .disabled(controller.isCapturingPoint)
+
+            if controller.measuredDistanceMM != nil {
+                HStack(spacing: 8) {
+                    TextField("Your tape measure says (mm)", text: $tapeText)
+                        .keyboardType(.decimalPad)
+                        .focused($tapeFocused)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Log") {
+                        if let v = Double(tapeText.replacingOccurrences(of: ",", with: ".")), v > 0 {
+                            controller.logTapeMeasurement(v)
+                            tapeText = ""
+                            tapeFocused = false
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(Double(tapeText.replacingOccurrences(of: ",", with: ".")) == nil)
+                }
+            }
+
+            if !controller.accuracyLog.isEmpty {
+                accuracyLogView
+            }
+
+            Text("Each point averages about 12 frames of LiDAR depth, so hold still for a moment. Best from 0.5–1.5 m away, aimed straight at the surface. Type in your tape value to log the error; send me the report.")
                 .font(.caption2).foregroundStyle(.secondary)
         }
         .padding(16)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private var accuracyLogView: some View {
+        let log = controller.accuracyLog
+        let meanAbs = log.map { abs($0.errorMM) }.reduce(0, +) / Double(log.count)
+        return VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(log.enumerated()), id: \.element.id) { i, e in
+                HStack {
+                    Text("\(i + 1).").foregroundStyle(.secondary)
+                    Text("app \(LengthFormat.mm(e.appMM)) · tape \(LengthFormat.mm(e.tapeMM))")
+                    Spacer()
+                    Text(String(format: "%+.0f mm", e.errorMM))
+                        .foregroundStyle(abs(e.errorMM) <= 10 ? Theme.measured : (abs(e.errorMM) <= 25 ? Theme.estimated : Theme.danger))
+                }
+                .font(.caption.monospacedDigit())
+            }
+            HStack {
+                Text(String(format: "Average error %.0f mm", meanAbs)).font(.caption.weight(.semibold))
+                Spacer()
+                Button("Clear") { controller.clearAccuracyLog() }.font(.caption)
+                ShareLink(item: controller.accuracyReport) {
+                    Label("Share", systemImage: "square.and.arrow.up").font(.caption.weight(.semibold))
+                }
+            }
+        }
+        .padding(10)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     // MARK: Placement card
@@ -355,7 +409,7 @@ private struct ARPlacementSessionView: View {
             if showFineAdjust {
                 fineAdjustPad
             } else {
-                Text("Drag the case to move it. Drag on the ring around it to turn it, or twist with two fingers.")
+                Text("Drag the case to move it. Drag anywhere off the case (around the ring) to turn it, or twist with two fingers.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
