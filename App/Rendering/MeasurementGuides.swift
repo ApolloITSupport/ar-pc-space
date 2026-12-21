@@ -15,6 +15,7 @@ enum MeasurementGuides {
     static let dimensionGuidesName = "dimensionGuides"
     static let clearanceGuidesName = "clearanceGuides"
     static let envelopeName = "envelopeOutline"
+    static let rotationRingName = "rotationRing"
 
     private static let lineThickness: Float = 0.003
     private static let offset: Float = 0.045
@@ -62,6 +63,48 @@ enum MeasurementGuides {
         return root
     }
 
+    // MARK: Rotation ring
+
+    /// A flat ring on the floor around the selected product: drag on or
+    /// around it to turn the product. Brighter while rotating.
+    static func rotationRing(for d: Dimensions, active: Bool) -> Entity {
+        let halfDiagonal = Float((d.width * d.width + d.depth * d.depth).squareRoot() / 2000)
+        let inner = halfDiagonal + 0.06
+        let outer = inner + (active ? 0.014 : 0.008)
+        let segments = 96
+        var positions: [SIMD3<Float>] = []
+        var indices: [UInt32] = []
+        for i in 0..<segments {
+            let a = Float(i) / Float(segments) * 2 * .pi
+            let dir = SIMD3<Float>(sin(a), 0, cos(a))
+            positions.append(dir * inner + SIMD3<Float>(0, 0.003, 0))
+            positions.append(dir * outer + SIMD3<Float>(0, 0.003, 0))
+        }
+        for i in 0..<segments {
+            let a = UInt32(2 * i), b = a + 1
+            let c = UInt32(2 * ((i + 1) % segments)), e = c + 1
+            // Both windings so the ring shows from above and below.
+            indices += [a, c, b, b, c, e, a, b, c, b, e, c]
+        }
+        var descriptor = MeshDescriptor(name: "rotationRing")
+        descriptor.positions = MeshBuffer(positions)
+        descriptor.primitives = .triangles(indices)
+        let color = UIColor(red: 0.98, green: 0.72, blue: 0.42, alpha: 1)
+        var material = UnlitMaterial(color: color)
+        material.blending = .transparent(opacity: .init(floatLiteral: active ? 0.9 : 0.45))
+        let root = Entity()
+        root.name = rotationRingName
+        if let mesh = try? MeshResource.generate(from: [descriptor]) {
+            root.addChild(ModelEntity(mesh: mesh, materials: [material]))
+        }
+        // A small notch in front shows which way the front faces.
+        let notch = ModelEntity(mesh: .generateBox(width: 0.03, height: 0.004, depth: 0.03, cornerRadius: 0.004),
+                                materials: [material])
+        notch.position = SIMD3<Float>(0, 0.003, (inner + outer) / 2)
+        root.addChild(notch)
+        return root
+    }
+
     // MARK: Clearance guides
 
     static func clearanceGuides(report: ClearanceReport, dimensions d: Dimensions) -> Entity {
@@ -71,8 +114,9 @@ enum MeasurementGuides {
         for fc in report.faces {
             guard let distance = fc.distance, fc.confidence == .measured || fc.confidence == .estimated else { continue }
             let n = fc.face.localNormal.direction
-            // Face centre in footprint-origin local coordinates.
-            let start = SIMD3<Float>(n.x * half.x, half.y + n.y * half.y, n.z * half.z)
+            // Drawn from where the clearance was measured (for a skewed wall,
+            // the nearest corner); face centre for older saved results.
+            let start = fc.measuredAt?.metres ?? SIMD3<Float>(n.x * half.x, half.y + n.y * half.y, n.z * half.z)
             let end = start + n * Float(distance / 1000)
             let color: UIColor = fc.confidence == .measured
                 ? UIColor(red: 0.30, green: 0.85, blue: 0.55, alpha: 1)

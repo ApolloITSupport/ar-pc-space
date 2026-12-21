@@ -94,6 +94,10 @@ public struct FaceClearance: Sendable, Hashable, Codable {
     public var method: DistanceMethod?
     /// RMS residual of the plane fit (noise estimate), mm.
     public var noise: Millimetres?
+    /// Point on the face where `distance` applies (the closest point of the
+    /// measured surface), in the product's local frame (origin at the centre
+    /// of the footprint), for drawing the guide in the right place.
+    public var measuredAt: Vec3?
 
     public enum DistanceMethod: String, Codable, Sendable, Hashable {
         /// Least-squares plane through the nearest surface's ray hits,
@@ -105,7 +109,9 @@ public struct FaceClearance: Sendable, Hashable, Codable {
 
     public init(face: BoxFace, distance: Millimetres?, medianDistance: Millimetres?, hitFraction: Double,
                 nearestClass: SurfaceClass?, nearestLabel: String?, confidence: MeasurementConfidence,
-                closestHit: Millimetres? = nil, method: DistanceMethod? = nil, noise: Millimetres? = nil) {
+                closestHit: Millimetres? = nil, method: DistanceMethod? = nil, noise: Millimetres? = nil,
+                measuredAt: Vec3? = nil) {
+        self.measuredAt = measuredAt
         self.closestHit = closestHit
         self.method = method
         self.noise = noise
@@ -224,11 +230,15 @@ public struct ClearanceEngine: Sendable {
             var distance = nearest.distance
             var method = FaceClearance.DistanceMethod.nearestHit
             var noise: Double?
+            var measuredAt = nearest.sample
             if let fit = Self.fitPlane(band.map { (Self.faceCoordinates($0.sample, face: face), $0.distance) }),
                fit.rms <= cfg.maxPlaneFitResidual {
                 // Closest point of the fitted surface over the sampled face area.
-                let predicted = samples.map { fit.predict(Self.faceCoordinates($0, face: face)) }
-                distance = max(0, predicted.min() ?? nearest.distance)
+                let predicted = samples.map { ($0, fit.predict(Self.faceCoordinates($0, face: face))) }
+                if let best = predicted.min(by: { $0.1 < $1.1 }) {
+                    distance = max(0, best.1)
+                    measuredAt = best.0
+                }
                 method = .planeFit
                 noise = fit.rms
             }
@@ -247,7 +257,8 @@ public struct ClearanceEngine: Sendable {
                 nearestClass: nearest.hit.surfaceClass, nearestLabel: nearest.hit.label,
                 confidence: Self.confidence(for: nearest.hit.source, distance: distance, hitFraction: fraction,
                                             cfg: cfg, tracking: trackingReliable),
-                closestHit: nearest.distance, method: method, noise: noise))
+                closestHit: nearest.distance, method: method, noise: noise,
+                measuredAt: measuredAt + Vec3(0, box.dimensions.height / 2, 0)))
         }
 
         return ClearanceReport(

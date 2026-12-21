@@ -23,6 +23,8 @@ private struct ARPlacementSessionView: View {
     @State private var panelExpanded = true
     @State private var showSave = false
     @State private var showRecalibrateConfirm = false
+    @State private var showFineAdjust = false
+    @State private var nudgeStep: Double = 5
 
     init(catalog: CatalogStore, settings: SettingsStore, context: ARLaunchContext) {
         _controller = StateObject(wrappedValue: ARPlacementController(catalog: catalog, settings: settings, context: context))
@@ -33,6 +35,10 @@ private struct ARPlacementSessionView: View {
         ZStack {
             ARViewContainer(controller: controller)
                 .ignoresSafeArea()
+
+            if controller.isMeasuring {
+                crosshair
+            }
 
             VStack(spacing: 10) {
                 topBar
@@ -53,6 +59,10 @@ private struct ARPlacementSessionView: View {
                         }
                 }
                 Spacer()
+                if let interaction = controller.interaction ?? (controller.snapStatus != nil ? .moving : nil),
+                   !controller.isMeasuring, !controller.isPlacing {
+                    gestureChip(interaction)
+                }
                 if controller.isMeasuring {
                     measureCard
                 } else if controller.isPlacing {
@@ -66,6 +76,8 @@ private struct ARPlacementSessionView: View {
             .animation(.smooth(duration: 0.3), value: controller.isPlacing)
             .animation(.smooth(duration: 0.3), value: controller.isMeasuring)
             .animation(.smooth(duration: 0.3), value: controller.toast)
+            .animation(.smooth(duration: 0.2), value: controller.snapStatus)
+            .animation(.smooth(duration: 0.2), value: controller.interaction)
         }
         .statusBarHidden()
         .toolbar(.hidden, for: .navigationBar)
@@ -101,6 +113,7 @@ private struct ARPlacementSessionView: View {
                 Toggle("Show LiDAR mesh", isOn: $settings.showMesh)
                 Toggle("Dimension guides", isOn: $settings.showDimensionGuides)
                 Toggle("Clearance guides", isOn: $settings.showClearanceGuides)
+                Toggle("Snap to walls", isOn: $settings.snappingEnabled)
                 Divider()
                 Button { controller.isMeasuring = true } label: {
                     Label("Measure distance", systemImage: "ruler")
@@ -151,6 +164,34 @@ private struct ARPlacementSessionView: View {
             .transition(.move(edge: .top).combined(with: .opacity))
     }
 
+    // MARK: Gesture feedback
+
+    private func gestureChip(_ interaction: ARPlacementController.Interaction) -> some View {
+        let snapped = controller.snapStatus != nil
+        return HStack(spacing: 8) {
+            Image(systemName: snapped ? "rectangle.portrait.and.arrow.forward"
+                  : (interaction == .rotating ? "arrow.triangle.2.circlepath" : "arrow.up.and.down.and.arrow.left.and.right"))
+            Text(controller.snapStatus ?? (interaction == .rotating ? "Rotating" : "Moving"))
+                .monospacedDigit()
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(snapped ? Theme.measured : .white)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: Capsule())
+        .transition(.scale.combined(with: .opacity))
+    }
+
+    private var crosshair: some View {
+        ZStack {
+            Circle().stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: 28, height: 28)
+            Circle().fill(Theme.accent).frame(width: 5, height: 5)
+        }
+        .shadow(color: .black.opacity(0.6), radius: 2)
+        .allowsHitTesting(false)
+        .ignoresSafeArea()
+    }
+
     // MARK: Measure card
 
     private var measureCard: some View {
@@ -161,20 +202,27 @@ private struct ARPlacementSessionView: View {
                 Button("Done") { controller.isMeasuring = false }
                     .buttonStyle(.borderedProminent)
             }
-            if let mm = controller.measuredDistanceMM {
+            if let mm = controller.measuredDistanceMM ?? controller.liveMeasureMM {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(LengthFormat.mm(mm))
                         .font(.system(size: 40, weight: .bold, design: .rounded))
                         .monospacedDigit()
+                        .foregroundStyle(controller.measuredDistanceMM == nil ? .secondary : .primary)
                     Text(LengthFormat.cm(mm)).font(.title3).foregroundStyle(.secondary)
                 }
-                Text("Tap again to start a new measurement.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            } else {
-                Text(controller.measurePointCount == 0 ? "Tap the first point" : "Tap the second point")
-                    .font(.title3.weight(.semibold))
             }
-            Text("Points snap to the same LiDAR surfaces the clearance values use. Compare with a tape measure to check accuracy in your room. Aim squarely at surfaces from 0.5–2 m away.")
+            Text(controller.measuredDistanceMM != nil ? "Add a point to start a new measurement."
+                 : (controller.measurePointCount == 0 ? "Aim the circle at the first point" : "Aim the circle at the second point"))
+                .font(.subheadline.weight(.semibold))
+            Button {
+                controller.addMeasurePointAtCrosshair()
+            } label: {
+                Label("Add point", systemImage: "plus.circle.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            Text("Points land on the same LiDAR surfaces the clearance values use, so this checks them against your tape measure. You can also tap the screen. For best results, hold the phone 0.5–1.5 m away and aim straight at each surface.")
                 .font(.caption2).foregroundStyle(.secondary)
         }
         .padding(16)
@@ -304,6 +352,14 @@ private struct ARPlacementSessionView: View {
                 .frame(maxHeight: 260)
             }
 
+            if showFineAdjust {
+                fineAdjustPad
+            } else {
+                Text("Drag the case to move it. Drag on the ring around it to turn it, or twist with two fingers.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
             controls
         }
         .padding(16)
@@ -313,8 +369,14 @@ private struct ARPlacementSessionView: View {
 
     private var controls: some View {
         HStack(spacing: 8) {
-            controlButton("rotate.left", "Rotate 15° left") { controller.rotateSelected(byDegrees: 15) }
-            controlButton("rotate.right", "Rotate 15° right") { controller.rotateSelected(byDegrees: -15) }
+            Button { withAnimation(.smooth) { showFineAdjust.toggle() } } label: {
+                Image(systemName: "dpad")
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(showFineAdjust ? Theme.accent.opacity(0.35) : Theme.card,
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .accessibilityLabel(showFineAdjust ? "Hide fine adjustment" : "Fine adjustment")
             controlButton("arrow.clockwise", "Rotate 90°") { controller.rotateSelected(byDegrees: -90) }
             controlButton("rectangle.portrait.and.arrow.right", "Align rear to wall") { controller.alignSelectedToWall() }
             controlButton("arrow.uturn.backward", "Reset placement") { controller.resetPlacement() }
@@ -339,6 +401,58 @@ private struct ARPlacementSessionView: View {
             .accessibilityLabel("Save placement")
         }
         .foregroundStyle(.white)
+    }
+
+    // MARK: Fine adjustment
+
+    private var fineAdjustPad: some View {
+        VStack(spacing: 10) {
+            Picker("Step", selection: $nudgeStep) {
+                ForEach([1.0, 5, 10, 50], id: \.self) { Text("\(Int($0)) mm").tag($0) }
+            }
+            .pickerStyle(.segmented)
+
+            HStack(alignment: .center, spacing: 14) {
+                // Directions are the case's own sides, so a 5 mm step changes
+                // the matching clearance by exactly 5 mm.
+                Grid(horizontalSpacing: 6, verticalSpacing: 6) {
+                    GridRow {
+                        Color.clear.frame(width: 1, height: 1)
+                        nudgeButton("arrow.up", "Move towards the front") { controller.nudgeSelected(rightMM: 0, frontMM: nudgeStep) }
+                        Color.clear.frame(width: 1, height: 1)
+                    }
+                    GridRow {
+                        nudgeButton("arrow.left", "Move towards the left side") { controller.nudgeSelected(rightMM: -nudgeStep, frontMM: 0) }
+                        Image(systemName: "pc").foregroundStyle(.secondary).frame(width: 52, height: 40)
+                        nudgeButton("arrow.right", "Move towards the right side") { controller.nudgeSelected(rightMM: nudgeStep, frontMM: 0) }
+                    }
+                    GridRow {
+                        Color.clear.frame(width: 1, height: 1)
+                        nudgeButton("arrow.down", "Move towards the rear") { controller.nudgeSelected(rightMM: 0, frontMM: -nudgeStep) }
+                        Color.clear.frame(width: 1, height: 1)
+                    }
+                }
+                VStack(spacing: 6) {
+                    nudgeButton("rotate.left", "Turn 1° left") { controller.rotateSelected(byDegrees: 1) }
+                    nudgeButton("rotate.right", "Turn 1° right") { controller.rotateSelected(byDegrees: -1) }
+                    nudgeButton("rectangle.portrait.and.arrow.right", "Square up and align rear to wall") { controller.alignSelectedToWall() }
+                }
+            }
+            Text("Arrows move the case towards its own front, rear and sides.")
+                .font(.caption2).foregroundStyle(.secondary)
+        }
+        .foregroundStyle(.white)
+    }
+
+    private func nudgeButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.body.weight(.semibold))
+                .frame(width: 52, height: 40)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonRepeatBehavior(.enabled)
+        .accessibilityLabel(label)
     }
 
     private func controlButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {

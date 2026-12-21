@@ -49,6 +49,13 @@ final class ARPlacementController: NSObject, ObservableObject {
     @Published var isMeasuring = false { didSet { if !isMeasuring { clearMeasurement() } } }
     @Published private(set) var measurePointCount = 0
     @Published private(set) var measuredDistanceMM: Double?
+    /// Live distance from the first point to the surface under the crosshair.
+    @Published private(set) var liveMeasureMM: Double?
+    /// What the current gesture is doing, for on-screen hints.
+    enum Interaction { case moving, rotating }
+    @Published private(set) var interaction: Interaction?
+    /// Describes the active snap ("Square to wall · Rear 100 mm").
+    @Published private(set) var snapStatus: String?
 
     // MARK: Dependencies
 
@@ -101,7 +108,11 @@ final class ARPlacementController: NSObject, ObservableObject {
     private var timeSinceEvaluation: TimeInterval = 0
     private var frameCounter = 0
     private var isEvaluating = false
-    private var dragOffset: SIMD3<Float>?
+    private var dragMode: DragMode?
+    private var twistYaw: Double = 0
+    private var reanchorTask: Task<Void, Never>?
+    private let snapper = PlacementSnapper()
+    private var measurePreview: SIMD3<Float>?
     private var sawRelocalizing = false
     private var started = false
     private var lastAppliedSettings: (Bool, Bool, Bool, Bool)?
@@ -214,7 +225,9 @@ final class ARPlacementController: NSObject, ObservableObject {
         MeasurementGuides.orientBillboards(in: arView.scene, cameraPosition: arView.cameraTransform.translation)
         if isPlacing { updateReticle() } else if reticleAnchor.isEnabled { reticleAnchor.isEnabled = false }
         timeSinceEvaluation += deltaTime
-        if timeSinceEvaluation >= 0.25 {
+        if isMeasuring, measurePoints.count == 1, frameCounter % 3 == 0 { updateMeasurePreview() }
+        // Live values while dragging; slower when idle.
+        if timeSinceEvaluation >= (interaction != nil ? 0.15 : 0.25) {
             timeSinceEvaluation = 0
             evaluateSelected()
         }
@@ -294,11 +307,35 @@ final class ARPlacementController: NSObject, ObservableObject {
             toast = "No surface found. Move the phone slowly over the floor or desk until the footprint appears."
             return
         }
-        let position = hit.worldTransform.translation
-        let pose = Pose(position: Vec3(metres: position), yaw: yawFacingCamera(from: position))
+        var position = hit.worldTransform.translation
+        position.y = refinedSurfaceHeight(at: position, hit: hit)
+        var pose = Pose(position: Vec3(metres: position), yaw: yawFacingCamera(from: position))
+        if settings.snappingEnabled {
+            let walls = snapWalls(baseY: position.y, height: Float(product.dimensions.height / 1000))
+            pose = snapper.snapYaw(pose, dimensions: product.dimensions, walls: walls).pose
+        }
         addItem(product: product, pose: pose, id: UUID())
         isPlacing = false
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    /// Height of the supporting surface. An estimated-plane hit can be a few
+    /// centimetres off; a detected horizontal plane under the same point is
+    /// fitted to far more LiDAR data, so use its height when there is one.
+    private func refinedSurfaceHeight(at p: SIMD3<Float>, hit: ARRaycastResult) -> Float {
+        if hit.anchor is ARPlaneAnchor { return p.y }
+        guard let frame = arView.session.currentFrame else { return p.y }
+        var best: Float?
+        for case let plane as ARPlaneAnchor in frame.anchors where plane.alignment == .horizontal {
+            let local = simd_inverse(plane.transform) * SIMD4<Float>(p, 1)
+            let ext = plane.planeExtent
+            let c = plane.center
+            guard abs(local.x - c.x) <= ext.width / 2, abs(local.z - c.z) <= ext.height / 2 else { continue }
+            let y = plane.transform.columns.3.y
+            guard abs(y - p.y) < 0.08 else { continue }
+            if best == nil || abs(y - p.y) < abs(best! - p.y) { best = y }
+        }
+        return best ?? p.y
     }
 
     private func addItem(product: ProductSpec, pose: Pose, id: UUID) {
@@ -328,10 +365,14 @@ final class ARPlacementController: NSObject, ObservableObject {
     }
 
     private func refreshGuides(_ item: PlacedItem) {
-        for name in [MeasurementGuides.dimensionGuidesName, MeasurementGuides.envelopeName] {
+        for name in [MeasurementGuides.dimensionGuidesName, MeasurementGuides.envelopeName, MeasurementGuides.rotationRingName] {
             item.root.children.first { $0.name == name }?.removeFromParent()
         }
         let selected = item.id == selectedID
+        if selected {
+            item.root.addChild(MeasurementGuides.rotationRing(for: item.product.dimensions,
+                                                              active: interaction == .rotating))
+        }
         let outlineColor = selected ? UIColor(red: 0.98, green: 0.72, blue: 0.42, alpha: 1) : UIColor(white: 1, alpha: 0.5)
         item.root.addChild(MeasurementGuides.envelopeOutline(for: item.product.dimensions, color: outlineColor))
         if settings.showDimensionGuides && selected {
@@ -422,7 +463,7 @@ final class ARPlacementController: NSObject, ObservableObject {
         var pose = item.pose
         pose.yaw += degrees * .pi / 180
         setWorldPose(item, pose)
-        reanchor(item)
+        scheduleReanchor(item)
         UISelectionFeedbackGenerator().selectionChanged()
     }
 
@@ -464,6 +505,15 @@ final class ARPlacementController: NSObject, ObservableObject {
 
     // MARK: Gestures
 
+    /// What a one-finger drag is doing.
+    private enum DragMode {
+        /// Moving on a horizontal surface at height `surfaceY`, keeping the
+        /// finger's offset from the footprint centre.
+        case move(offset: SIMD3<Float>, surfaceY: Float)
+        /// Turning around the footprint centre like a turntable.
+        case rotate(startAngle: Float, startYaw: Double)
+    }
+
     func installGestures() {
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
@@ -498,45 +548,212 @@ final class ARPlacementController: NSObject, ObservableObject {
         return nil
     }
 
+    /// Where the camera ray through a screen point meets the horizontal plane
+    /// at height `y`. Exact and jitter-free, unlike a fresh raycast per frame.
+    private func pointOnHorizontalPlane(_ screen: CGPoint, y: Float) -> SIMD3<Float>? {
+        guard let ray = arView.ray(through: screen), abs(ray.direction.y) > 1e-3 else { return nil }
+        let t = (y - ray.origin.y) / ray.direction.y
+        guard t > 0, t < 15 else { return nil }
+        return ray.origin + ray.direction * t
+    }
+
+    /// Angle of a floor point around a centre, in the same convention as yaw.
+    private func angle(of p: SIMD3<Float>, around c: SIMD3<Float>) -> Float {
+        atan2(p.x - c.x, p.z - c.z)
+    }
+
+    /// Whether a floor point lies on the item's footprint, with a margin so a
+    /// slightly missed touch still grabs it.
+    private func footprintContains(_ item: PlacedItem, _ p: SIMD3<Float>, margin: Double) -> Bool {
+        let local = item.pose.toLocal(Vec3(metres: p))
+        let d = item.product.dimensions
+        return abs(local.x) <= d.width / 2 + margin && abs(local.z) <= d.depth / 2 + margin
+    }
+
     @objc private func handlePan(_ g: UIPanGestureRecognizer) {
-        guard !isPlacing, let id = selectedID, placed[id] != nil else { return }
+        guard !isPlacing, !isMeasuring, let id = selectedID, placed[id] != nil else { return }
         let point = g.location(in: arView)
         switch g.state {
         case .began:
             if let touched = itemID(at: point), touched != id { selectedID = touched }
-            guard let target = placed[selectedID ?? id], let hit = raycastHorizontal(point) else { return }
-            dragOffset = target.pose.position.metres - hit.worldTransform.translation
-            dragOffset?.y = 0
+            guard let item = placed[selectedID ?? id] else { return }
+            let base = item.pose.position.metres
+            let onModel = itemID(at: point) == item.id
+            guard let floor = pointOnHorizontalPlane(point, y: base.y) else { return }
+            if onModel || footprintContains(item, floor, margin: 100) {
+                dragMode = .move(offset: SIMD3<Float>(base.x - floor.x, 0, base.z - floor.z), surfaceY: base.y)
+                interaction = .moving
+            } else {
+                dragMode = .rotate(startAngle: angle(of: floor, around: base), startYaw: item.pose.yaw)
+                interaction = .rotating
+            }
+            refreshGuides(item)
         case .changed:
-            guard let offset = dragOffset, let hit = raycastHorizontal(point),
-                  let target = placed[selectedID ?? id] else { return }
-            var p = hit.worldTransform.translation + offset
-            // Height follows the surface under the finger (floor ↔ desk).
-            p.y = hit.worldTransform.translation.y
-            var pose = target.pose
-            pose.position = Vec3(metres: p)
-            setWorldPose(target, pose)
+            guard let mode = dragMode, let item = placed[selectedID ?? id] else { return }
+            switch mode {
+            case .move(let offset, var surfaceY):
+                // Follow a real surface change under the finger (floor ↔ desk),
+                // but only to a detected plane: its height is exact.
+                if let hit = arView.raycast(from: point, allowing: .existingPlaneGeometry, alignment: .horizontal).first {
+                    let y = hit.worldTransform.translation.y
+                    if abs(y - surfaceY) > 0.03 {
+                        surfaceY = y
+                        dragMode = .move(offset: offset, surfaceY: y)
+                    }
+                }
+                guard let floor = pointOnHorizontalPlane(point, y: surfaceY) else { return }
+                var pose = item.pose
+                pose.position = Vec3(metres: floor + offset)
+                applySnapped(pose, to: item, moving: true)
+            case .rotate(let startAngle, let startYaw):
+                let c = item.pose.position.metres
+                guard let floor = pointOnHorizontalPlane(point, y: c.y),
+                      simd_distance(SIMD2(floor.x, floor.z), SIMD2(c.x, c.z)) > 0.05 else { return }
+                var pose = item.pose
+                pose.yaw = startYaw + Double(angle(of: floor, around: c) - startAngle)
+                applySnapped(pose, to: item, moving: false)
+            }
         case .ended, .cancelled, .failed:
-            dragOffset = nil
-            if let target = placed[selectedID ?? id] { reanchor(target) }
+            dragMode = nil
+            interaction = nil
+            clearSnapStatusSoon()
+            if let item = placed[selectedID ?? id] {
+                reanchor(item)
+                refreshGuides(item)
+            }
+            timeSinceEvaluation = 1
         default:
             break
         }
     }
 
     @objc private func handleRotation(_ g: UIRotationGestureRecognizer) {
-        guard let id = selectedID, let item = placed[id] else { return }
+        guard !isMeasuring, let id = selectedID, let item = placed[id] else { return }
         switch g.state {
+        case .began:
+            twistYaw = item.pose.yaw
+            interaction = .rotating
+            refreshGuides(item)
         case .changed:
-            var pose = item.pose
-            pose.yaw -= Double(g.rotation)
+            twistYaw -= Double(g.rotation)
             g.rotation = 0
-            setWorldPose(item, pose)
+            var pose = item.pose
+            pose.yaw = twistYaw
+            applySnapped(pose, to: item, moving: false)
         case .ended, .cancelled:
+            interaction = nil
+            clearSnapStatusSoon()
             reanchor(item)
+            refreshGuides(item)
+            timeSinceEvaluation = 1
         default:
             break
         }
+    }
+
+    // MARK: Snapping
+
+    /// Walls ARKit has fitted to the LiDAR data, as snapping targets. Only
+    /// planes that overlap the product's height range count, so a wall
+    /// cabinet above a desk does not grab a case standing below it.
+    private func snapWalls(baseY: Float, height: Float) -> [SnapWall] {
+        guard let frame = arView.session.currentFrame else { return [] }
+        var walls: [SnapWall] = []
+        for case let plane as ARPlaneAnchor in frame.anchors where plane.alignment == .vertical {
+            switch plane.classification {
+            case .wall, .door, .window, .none: break
+            default: continue
+            }
+            var normal = SIMD3<Float>(plane.transform.columns.1.x, 0, plane.transform.columns.1.z)
+            guard simd_length(normal) > 0.5 else { continue }
+            normal = simd_normalize(normal)
+            let tangent = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), normal))
+            let world = plane.geometry.vertices.map { v -> SIMD3<Float> in
+                let w = plane.transform * SIMD4<Float>(v, 1)
+                return SIMD3<Float>(w.x, w.y, w.z)
+            }
+            guard let first = world.first else { continue }
+            var minY = first.y, maxY = first.y, minT = Float.infinity, maxT = -Float.infinity
+            for w in world {
+                minY = min(minY, w.y); maxY = max(maxY, w.y)
+                let t = simd_dot(w - first, tangent)
+                minT = min(minT, t); maxT = max(maxT, t)
+            }
+            guard maxT - minT >= 0.25, maxY - minY >= 0.25,
+                  minY < baseY + height, maxY > baseY + 0.05 else { continue }
+            let mid = first + tangent * ((minT + maxT) / 2)
+            walls.append(SnapWall(id: plane.identifier.uuidString,
+                                  point: Vec3(metres: SIMD3<Float>(mid.x, (minY + maxY) / 2, mid.z)),
+                                  normal: Vec3(Double(normal.x), 0, Double(normal.z)),
+                                  halfLength: Double(maxT - minT) * 500))
+        }
+        return walls
+    }
+
+    /// Applies a pose from a gesture, snapped to nearby walls when enabled.
+    private func applySnapped(_ raw: Pose, to item: PlacedItem, moving: Bool) {
+        guard settings.snappingEnabled else {
+            setWorldPose(item, raw)
+            snapStatus = nil
+            return
+        }
+        let d = item.product.dimensions
+        let walls = snapWalls(baseY: raw.position.metres.y, height: Float(d.height / 1000))
+        let pose: Pose
+        var status: String?
+        if moving {
+            let result = snapper.snap(raw, dimensions: d, walls: walls, requirements: settings.requirements)
+            pose = result.pose
+            var parts: [String] = []
+            if result.yawSnapped { parts.append("Square to wall") }
+            for f in result.faces {
+                parts.append("\(f.face.displayName) \(f.gap == 0 ? "flush" : LengthFormat.mm(f.gap))")
+            }
+            status = parts.isEmpty ? nil : parts.joined(separator: " · ")
+        } else {
+            let (snapped, did) = snapper.snapYaw(raw, dimensions: d, walls: walls)
+            pose = snapped
+            status = did ? "Square to wall" : nil
+        }
+        setWorldPose(item, pose)
+        if status != snapStatus {
+            if status != nil { UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.7) }
+            snapStatus = status
+        }
+    }
+
+    private func clearSnapStatusSoon() {
+        let status = snapStatus
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard let self, self.interaction == nil, self.snapStatus == status else { return }
+            self.snapStatus = nil
+        }
+    }
+
+    // MARK: Fine adjustment
+
+    /// Moves the selected item along its own axes (+x = towards its right
+    /// side, +z = towards its front), in millimetres.
+    func nudgeSelected(rightMM: Double, frontMM: Double) {
+        guard let id = selectedID, let item = placed[id] else { return }
+        var pose = item.pose
+        pose.position = pose.toWorld(Vec3(rightMM, 0, frontMM))
+        setWorldPose(item, pose)
+        scheduleReanchor(item)
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    /// Re-anchor once the user stops tapping, instead of once per tap.
+    private func scheduleReanchor(_ item: PlacedItem) {
+        reanchorTask?.cancel()
+        let id = item.id
+        reanchorTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, let self, let item = self.placed[id] else { return }
+            self.reanchor(item)
+        }
+        timeSinceEvaluation = 1
     }
 
     // MARK: Measure tool
@@ -556,6 +773,22 @@ final class ARPlacementController: NSObject, ObservableObject {
         return arView.raycast(from: point, allowing: .estimatedPlane, alignment: .any).first?.worldTransform.translation
     }
 
+    /// Adds a point at the crosshair in the middle of the screen: steadier
+    /// and more precise than tapping with a finger.
+    func addMeasurePointAtCrosshair() { addMeasurePoint(at: screenCenter) }
+
+    private func updateMeasurePreview() {
+        guard measurePoints.count == 1, let first = measurePoints.first,
+              let p = surfacePoint(at: screenCenter) else {
+            if measurePreview != nil { measurePreview = nil; liveMeasureMM = nil; rebuildMeasurement() }
+            return
+        }
+        if let old = measurePreview, simd_distance(old, p) < 0.0005 { return }
+        measurePreview = p
+        liveMeasureMM = Double(simd_distance(first, p)) * 1000
+        rebuildMeasurement()
+    }
+
     private func addMeasurePoint(at point: CGPoint) {
         processDirtyMeshes()
         guard let p = surfacePoint(at: point) else {
@@ -565,12 +798,16 @@ final class ARPlacementController: NSObject, ObservableObject {
         if measurePoints.count >= 2 { measurePoints.removeAll() }
         measurePoints.append(p)
         measurePointCount = measurePoints.count
+        measurePreview = nil
+        liveMeasureMM = nil
         rebuildMeasurement()
         UISelectionFeedbackGenerator().selectionChanged()
     }
 
     func clearMeasurement() {
         measurePoints.removeAll()
+        measurePreview = nil
+        liveMeasureMM = nil
         measurePointCount = 0
         measuredDistanceMM = nil
         rebuildMeasurement()
@@ -586,6 +823,13 @@ final class ARPlacementController: NSObject, ObservableObject {
         }
         guard measurePoints.count == 2 else {
             measuredDistanceMM = nil
+            if let first = measurePoints.first, let preview = measurePreview {
+                measureAnchor.addChild(MeasurementGuides.line(from: first, to: preview, thickness: 0.002,
+                                                              color: color.withAlphaComponent(0.7)))
+                let dot = ModelEntity(mesh: .generateSphere(radius: 0.004), materials: [UnlitMaterial(color: .white)])
+                dot.position = preview
+                measureAnchor.addChild(dot)
+            }
             return
         }
         let a = measurePoints[0], b = measurePoints[1]
@@ -643,7 +887,7 @@ final class ARPlacementController: NSObject, ObservableObject {
 
     private func updateClearanceGuides(_ item: PlacedItem, report: ClearanceReport) {
         item.root.children.first { $0.name == MeasurementGuides.clearanceGuidesName }?.removeFromParent()
-        guard settings.showClearanceGuides, item.id == selectedID, dragOffset == nil else { return }
+        guard settings.showClearanceGuides, item.id == selectedID else { return }
         item.root.addChild(MeasurementGuides.clearanceGuides(report: report, dimensions: item.product.dimensions))
     }
 

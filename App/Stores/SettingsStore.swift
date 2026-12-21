@@ -15,6 +15,8 @@ final class SettingsStore: ObservableObject {
     @Published var showDimensionGuides: Bool { didSet { save() } }
     /// Clearance lines from each face to the nearest obstruction.
     @Published var showClearanceGuides: Bool { didSet { save() } }
+    /// Square products up with walls and snap them to wall gaps while moving.
+    @Published var snappingEnabled: Bool { didSet { save() } }
 
     private struct Stored: Codable {
         var requirements: ClearanceRequirements
@@ -22,6 +24,7 @@ final class SettingsStore: ObservableObject {
         var showMesh: Bool
         var showDimensionGuides: Bool
         var showClearanceGuides: Bool
+        var snappingEnabled: Bool?
     }
 
     private static let key = "settings.v1"
@@ -33,11 +36,13 @@ final class SettingsStore: ObservableObject {
         showMesh = stored?.showMesh ?? false
         showDimensionGuides = stored?.showDimensionGuides ?? true
         showClearanceGuides = stored?.showClearanceGuides ?? true
+        snappingEnabled = stored?.snappingEnabled ?? true
     }
 
     private func save() {
         let s = Stored(requirements: requirements, occlusionEnabled: occlusionEnabled, showMesh: showMesh,
-                       showDimensionGuides: showDimensionGuides, showClearanceGuides: showClearanceGuides)
+                       showDimensionGuides: showDimensionGuides, showClearanceGuides: showClearanceGuides,
+                       snappingEnabled: snappingEnabled)
         if let data = try? JSONEncoder().encode(s) { defaults.set(data, forKey: Self.key) }
     }
 
