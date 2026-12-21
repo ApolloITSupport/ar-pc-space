@@ -1,0 +1,398 @@
+import ARKit
+import SpaceCore
+import SwiftUI
+
+/// Entry point: reads the environment stores and creates the AR session view.
+struct ARPlacementScreen: View {
+    let context: ARLaunchContext
+    @EnvironmentObject private var catalog: CatalogStore
+    @EnvironmentObject private var settings: SettingsStore
+
+    var body: some View {
+        ARPlacementSessionView(catalog: catalog, settings: settings, context: context)
+    }
+}
+
+private struct ARPlacementSessionView: View {
+    @StateObject private var controller: ARPlacementController
+    @ObservedObject private var settings: SettingsStore
+    @EnvironmentObject private var catalog: CatalogStore
+    @EnvironmentObject private var spaces: SpaceStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var panelExpanded = true
+    @State private var showSave = false
+    @State private var showRecalibrateConfirm = false
+
+    init(catalog: CatalogStore, settings: SettingsStore, context: ARLaunchContext) {
+        _controller = StateObject(wrappedValue: ARPlacementController(catalog: catalog, settings: settings, context: context))
+        _settings = ObservedObject(wrappedValue: settings)
+    }
+
+    var body: some View {
+        ZStack {
+            ARViewContainer(controller: controller)
+                .ignoresSafeArea()
+
+            VStack(spacing: 10) {
+                topBar
+                if controller.relocalization == .relocalizing {
+                    banner(icon: "location.viewfinder", text: "Point at the area you scanned to restore your saved room.", color: Theme.estimated)
+                } else if controller.relocalization == .failed {
+                    banner(icon: "exclamationmark.triangle", text: "Could not restore the saved room. Recalibrate and place again.", color: Theme.danger)
+                }
+                if !controller.hasLiDAR {
+                    banner(icon: "sensor.tag.radiowaves.forward", text: "No LiDAR detected: placement works, but clearance measurements are disabled.", color: Theme.estimated)
+                }
+                if let toast = controller.toast {
+                    banner(icon: "info.circle", text: toast, color: .white)
+                        .onTapGesture { controller.toast = nil }
+                        .task(id: toast) {
+                            try? await Task.sleep(for: .seconds(5))
+                            if controller.toast == toast { controller.toast = nil }
+                        }
+                }
+                Spacer()
+                if controller.isPlacing {
+                    placementCard
+                } else {
+                    measurementPanel
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 8)
+            .animation(.smooth(duration: 0.3), value: controller.isPlacing)
+            .animation(.smooth(duration: 0.3), value: controller.toast)
+        }
+        .statusBarHidden()
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showSave) {
+            SaveLayoutSheet(controller: controller)
+                .presentationDetents([.medium])
+        }
+        .confirmationDialog("Recalibrate AR?", isPresented: $showRecalibrateConfirm, titleVisibility: .visible) {
+            Button("Recalibrate", role: .destructive) { controller.recalibrate() }
+        } message: {
+            Text("Restarts tracking from scratch and removes placed items. Use this if the case seems to drift or float.")
+        }
+        .onDisappear { controller.pause() }
+    }
+
+    // MARK: Top bar
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.headline)
+                    .frame(width: 44, height: 44)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .accessibilityLabel("Close")
+
+            trackingPill
+            Spacer()
+
+            Menu {
+                Toggle("Occlusion by real objects", isOn: $settings.occlusionEnabled)
+                Toggle("Show LiDAR mesh", isOn: $settings.showMesh)
+                Toggle("Dimension guides", isOn: $settings.showDimensionGuides)
+                Toggle("Clearance guides", isOn: $settings.showClearanceGuides)
+                Divider()
+                Button(role: .destructive) { showRecalibrateConfirm = true } label: {
+                    Label("Recalibrate AR", systemImage: "arrow.triangle.2.circlepath")
+                }
+                Button(role: .destructive) { controller.removeAll() } label: {
+                    Label("Remove all items", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.headline)
+                    .frame(width: 44, height: 44)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+        }
+        .foregroundStyle(.white)
+    }
+
+    private var trackingPill: some View {
+        let t = controller.tracking
+        let color: Color = t.level == .good ? Theme.measured : (t.level == .limited ? Theme.estimated : Theme.danger)
+        return HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(t.title).font(.caption.weight(.semibold))
+                Text(t.detail ?? "\(controller.mapping.displayName) · \(controller.meshTriangleCount.formatted()) mesh triangles")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(.ultraThinMaterial, in: Capsule())
+        .animation(.smooth, value: t)
+    }
+
+    private func banner(icon: String, text: String, color: Color) -> some View {
+        Label(text, systemImage: icon)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(color)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    // MARK: Placement card
+
+    private var placementCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(controller.pendingProduct?.displayName ?? "Choose a product")
+                        .font(.headline)
+                    if let d = controller.pendingProduct?.dimensions {
+                        Text("\(LengthFormat.dimensions(d))  (W × H × D)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Menu {
+                    ForEach(catalog.products) { p in
+                        Button(p.displayName) { controller.startAdding(p) }
+                    }
+                } label: {
+                    Image(systemName: "shippingbox")
+                        .font(.title3)
+                        .frame(width: 44, height: 44)
+                        .background(Theme.card, in: Circle())
+                }
+                .accessibilityLabel("Choose product")
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: controller.reticleFound ? "checkmark.circle.fill" : "viewfinder")
+                    .foregroundStyle(controller.reticleFound ? Theme.measured : Theme.estimated)
+                Text(controller.reticleFound
+                     ? "\(controller.reticleSurface ?? "Surface") detected: the outline shows the exact footprint"
+                     : "Move the phone slowly over the floor or desk")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack {
+                if !controller.items.isEmpty {
+                    Button("Cancel") { controller.isPlacing = false }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                }
+                Button {
+                    controller.placePending()
+                } label: {
+                    Label("Place here", systemImage: "plus.viewfinder")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(!controller.reticleFound)
+            }
+        }
+        .padding(16)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    // MARK: Measurement panel
+
+    private var selectedProduct: ProductSpec? {
+        guard let id = controller.selectedID, let info = controller.items.first(where: { $0.id == id }) else { return nil }
+        return catalog.product(id: info.productID)
+    }
+
+    private var measurementPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Capsule()
+                .fill(.secondary.opacity(0.5))
+                .frame(width: 36, height: 5)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle().inset(by: -10))
+                .onTapGesture { withAnimation(.smooth) { panelExpanded.toggle() } }
+                .accessibilityLabel(panelExpanded ? "Collapse panel" : "Expand panel")
+
+            if controller.items.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(Array(controller.items.enumerated()), id: \.element.id) { index, item in
+                            Button("\(index + 1). \(item.name)") { controller.selectedID = item.id }
+                                .buttonStyle(.bordered)
+                                .tint(item.id == controller.selectedID ? Theme.accent : .gray)
+                        }
+                    }
+                }
+            }
+
+            if let product = selectedProduct {
+                Text(product.displayName).font(.headline)
+                DimensionsRow(dimensions: product.dimensions)
+            }
+
+            if let assessment = controller.assessment {
+                VerdictCard(assessment: assessment, compact: !panelExpanded)
+            } else if controller.canMeasure {
+                HStack {
+                    ProgressView()
+                    Text(controller.tracking.isReliable ? "Measuring…" : "Waiting for good tracking…")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+
+            if panelExpanded, let report = controller.report {
+                ScrollView {
+                    ClearanceList(report: report, requirements: settings.requirements)
+                    if controller.driftMM > 10 {
+                        Label("Tracking corrected this placement by \(LengthFormat.mm(controller.driftMM, step: 5)) since it was placed.",
+                              systemImage: "scope")
+                            .font(.caption)
+                            .foregroundStyle(Theme.estimated)
+                            .padding(.top, 4)
+                    }
+                    Text("Measured = live LiDAR geometry within 2.5 m with good tracking. Typical LiDAR error is around ±1–2 cm. Objects the sensor cannot see (behind furniture, inside walls) are not detected.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 6)
+                }
+                .frame(maxHeight: 260)
+            }
+
+            controls
+        }
+        .padding(16)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private var controls: some View {
+        HStack(spacing: 8) {
+            controlButton("rotate.left", "Rotate 15° left") { controller.rotateSelected(byDegrees: 15) }
+            controlButton("rotate.right", "Rotate 15° right") { controller.rotateSelected(byDegrees: -15) }
+            controlButton("arrow.clockwise", "Rotate 90°") { controller.rotateSelected(byDegrees: -90) }
+            controlButton("rectangle.portrait.and.arrow.right", "Align rear to wall") { controller.alignSelectedToWall() }
+            controlButton("arrow.uturn.backward", "Reset placement") { controller.resetPlacement() }
+            controlButton("trash", "Remove") { controller.removeSelected() }
+            Menu {
+                ForEach(catalog.products) { p in
+                    Button("Add \(p.displayName)") { controller.startAdding(p) }
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .accessibilityLabel("Add another product")
+            Button { showSave = true } label: {
+                Image(systemName: "square.and.arrow.down")
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Theme.accent.opacity(0.25), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .accessibilityLabel("Save placement")
+        }
+        .foregroundStyle(.white)
+    }
+
+    private func controlButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.body.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .accessibilityLabel(label)
+    }
+}
+
+/// Saves the current placements as a layout, into the space the session was
+/// opened from or into a new space (with an ARWorldMap for relocalisation).
+struct SaveLayoutSheet: View {
+    @ObservedObject var controller: ARPlacementController
+    @EnvironmentObject private var spaces: SpaceStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var spaceName = "My room"
+    @State private var layoutName = "Option A"
+    @State private var saving = false
+    @State private var error: String?
+
+    private var existingSpace: SavedSpace? { controller.context.spaceID.flatMap { spaces.space(id: $0) } }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let space = existingSpace {
+                    Section("Space") { Text(space.name) }
+                } else {
+                    Section {
+                        TextField("Space name", text: $spaceName)
+                    } header: {
+                        Text("New space")
+                    } footer: {
+                        Text(controller.mapping.isGoodForSaving
+                             ? "The AR map is good: you can reopen this space later and the case will reappear in the same spot."
+                             : "Walk around a little more first so the AR map can be saved reliably (\(controller.mapping.displayName)).")
+                    }
+                }
+                Section("Layout") {
+                    TextField("Layout name", text: $layoutName)
+                    Text("\(controller.items.count) item(s) with their current clearance results")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if let error {
+                    Section { Text(error).foregroundStyle(Theme.danger) }
+                }
+            }
+            .navigationTitle("Save placement")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { Task { await save() } }
+                        .disabled(saving || controller.items.isEmpty)
+                }
+            }
+            .onAppear {
+                if let space = existingSpace { layoutName = "Option \(space.layouts.count + 1)" }
+            }
+        }
+    }
+
+    private func save() async {
+        saving = true
+        defer { saving = false }
+        let placements = controller.currentPlacements()
+        var space = existingSpace ?? SavedSpace(name: spaceName.isEmpty ? "My room" : spaceName)
+
+        // Save or refresh the world map so the space can be relocalised.
+        do {
+            let map = try await controller.captureWorldMap()
+            try spaces.saveWorldMap(map, for: space.id)
+            space.hasWorldMap = true
+        } catch {
+            if !space.hasWorldMap {
+                self.error = "Placements saved, but the AR map could not be captured yet (\(error.localizedDescription)). The layout can still be compared."
+            }
+        }
+
+        if existingSpace == nil {
+            space.summary = "Saved from live AR"
+            spaces.save(space)
+        } else {
+            spaces.save(space)
+        }
+        let layout = Layout(name: layoutName.isEmpty ? "Layout" : layoutName, placements: placements)
+        spaces.upsert(layout: layout, in: space.id)
+        if error == nil { dismiss() }
+    }
+}

@@ -1,0 +1,45 @@
+import Foundation
+import SpaceCore
+
+/// User preferences, persisted in UserDefaults.
+@MainActor
+final class SettingsStore: ObservableObject {
+    private let defaults = UserDefaults.standard
+
+    @Published var requirements: ClearanceRequirements { didSet { save() } }
+    /// Real-world objects hide the virtual model where they are in front of it.
+    @Published var occlusionEnabled: Bool { didSet { save() } }
+    /// Show the LiDAR mesh as a wireframe.
+    @Published var showMesh: Bool { didSet { save() } }
+    /// Dimension lines and labels around the model.
+    @Published var showDimensionGuides: Bool { didSet { save() } }
+    /// Clearance lines from each face to the nearest obstruction.
+    @Published var showClearanceGuides: Bool { didSet { save() } }
+
+    private struct Stored: Codable {
+        var requirements: ClearanceRequirements
+        var occlusionEnabled: Bool
+        var showMesh: Bool
+        var showDimensionGuides: Bool
+        var showClearanceGuides: Bool
+    }
+
+    private static let key = "settings.v1"
+
+    init() {
+        let stored = UserDefaults.standard.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
+        requirements = stored?.requirements ?? .pcCaseDefault
+        occlusionEnabled = stored?.occlusionEnabled ?? true
+        showMesh = stored?.showMesh ?? false
+        showDimensionGuides = stored?.showDimensionGuides ?? true
+        showClearanceGuides = stored?.showClearanceGuides ?? true
+    }
+
+    private func save() {
+        let s = Stored(requirements: requirements, occlusionEnabled: occlusionEnabled, showMesh: showMesh,
+                       showDimensionGuides: showDimensionGuides, showClearanceGuides: showClearanceGuides)
+        if let data = try? JSONEncoder().encode(s) { defaults.set(data, forKey: Self.key) }
+    }
+
+    func resetRequirements() { requirements = .pcCaseDefault }
+}

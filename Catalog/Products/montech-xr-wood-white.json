@@ -1,0 +1,70 @@
+{
+  "id": "montech-xr-wood-white",
+  "manufacturer": "Montech",
+  "model": "XR WOOD",
+  "variant": "White",
+  "category": "pcCase",
+  "productURL": "https://www.montechpc.com/xr-wood",
+  "dimensions": { "width": 230, "height": 456, "depth": 475 },
+  "dimensionNotes": "Official Montech figure: 475 (L) × 230 (W) × 456 (H) mm (case), 555 × 290 × 515 mm (carton). Some reviews and retailers (TechPowerUp, KitGuru, Scan UK) list the depth as 461 mm. The app uses the manufacturer's 475 mm, which is also the more conservative value for fit checks.",
+  "defaultClearance": { "left": 10, "right": 10, "front": 50, "rear": 100, "top": 50 },
+  "specifications": [
+    { "label": "Form factor", "value": "ATX mid tower" },
+    { "label": "Motherboard support", "value": "ATX, Micro-ATX, Mini-ITX" },
+    { "label": "Dimensions (L × W × H)", "value": "475 × 230 × 456 mm", "note": "Manufacturer. 461 mm depth appears in some third-party listings." },
+    { "label": "Carton", "value": "555 × 290 × 515 mm" },
+    { "label": "Max GPU length", "value": "420 mm" },
+    { "label": "Max CPU cooler height", "value": "175 mm" },
+    { "label": "Max PSU length", "value": "230 mm" },
+    { "label": "Top radiator", "value": "Up to 360 mm" },
+    { "label": "Front radiator", "value": "Up to 280 mm", "note": "Reviews disagree on front radiator support; verify before buying." },
+    { "label": "Included fans", "value": "120 mm ARGB fans", "note": "Retail listings state 4 × 120 mm ARGB for the white model; some reviews state 3." },
+    { "label": "Front I/O", "value": "2 × USB 3.0, 1 × USB Type-C", "note": "Per Scan UK listing." },
+    { "label": "Side panel", "value": "Tempered glass (left)" },
+    { "label": "Accents", "value": "Wood-effect front/top accents" },
+    { "label": "Colour", "value": "White" }
+  ],
+  "sources": [
+    { "title": "Montech: XR Wood (official product page)", "url": "https://www.montechpc.com/xr-wood" },
+    { "title": "PCPartPicker: Montech XR WOOD", "url": "https://au.pcpartpicker.com/product/yYdMnQ/montech-xr-wood-atx-mid-tower-case-xr-wood-b" },
+    { "title": "Tom's Hardware review", "url": "https://www.tomshardware.com/pc-components/pc-cases/montech-xr-wood-case-review" },
+    { "title": "TechPowerUp review", "url": "https://www.techpowerup.com/review/montech-xr-wood/" },
+    { "title": "KitGuru review", "url": "https://www.kitguru.net/components/cases/james-dawson/montech-xr-wood-case-review/" },
+    { "title": "Scan UK: XR WOOD White", "url": "https://www.scan.co.uk/products/montech-xr-wood-mid-tower-chassis-white-4x-120mm-argb-fans-2x-usb-30-1x-usb-type-c-atx-matx-mitx" }
+  ],
+  "appearance": {
+    "notes": "The outer envelope (230 × 456 × 475 mm) is the manufacturer's published size and is enforced by automated tests. Panel layout inside the envelope (feet height, wood strip width, fan positions) is approximated from product imagery and affects appearance only, not measurements.",
+    "materials": {
+      "chassis":  { "kind": "painted", "color": "#F1F1EE", "roughness": 0.45, "metallic": 0.1, "opacity": 1 },
+      "foot":     { "kind": "painted", "color": "#D9D9D5", "roughness": 0.6,  "metallic": 0.0, "opacity": 1 },
+      "interior": { "kind": "painted", "color": "#E4E4E1", "roughness": 0.55, "metallic": 0.05, "opacity": 1 },
+      "wood":     { "kind": "wood",    "color": "#A9754A", "roughness": 0.7,  "metallic": 0.0, "opacity": 1 },
+      "glass":    { "kind": "glass",   "color": "#9FB3BC", "roughness": 0.05, "metallic": 0.0, "opacity": 0.18 },
+      "mesh":     { "kind": "mesh",    "color": "#ECECEA", "roughness": 0.6,  "metallic": 0.1, "opacity": 0.82 },
+      "fan":      { "kind": "light",   "color": "#FFFFFF", "roughness": 0.4,  "metallic": 0.0, "opacity": 0.55 }
+    },
+    "parts": [
+      { "name": "Foot front-left",  "material": "foot", "min": [-110, 0, 190],   "max": [-70, 14, 230] },
+      { "name": "Foot front-right", "material": "foot", "min": [70, 0, 190],     "max": [110, 14, 230] },
+      { "name": "Foot rear-left",   "material": "foot", "min": [-110, 0, -230],  "max": [-70, 14, -190] },
+      { "name": "Foot rear-right",  "material": "foot", "min": [70, 0, -230],    "max": [110, 14, -190] },
+
+      { "name": "Bottom panel",     "material": "chassis", "min": [-115, 14, -237.5], "max": [115, 20, 225] },
+      { "name": "Top panel",        "material": "chassis", "min": [-115, 450, -237.5], "max": [115, 456, 225] },
+      { "name": "Right side panel", "material": "chassis", "min": [111, 20, -237.5],  "max": [115, 450, 225] },
+      { "name": "Left glass panel", "material": "glass",   "min": [-115, 20, -237.5], "max": [-111, 450, 225] },
+      { "name": "Rear panel",       "material": "chassis", "min": [-111, 20, -237.5], "max": [111, 450, -233.5] },
+
+      { "name": "Motherboard tray", "material": "interior", "min": [60, 110, -233.5], "max": [64, 450, 190] },
+      { "name": "PSU shroud",       "material": "interior", "min": [-111, 20, -233.5], "max": [60, 110, 190] },
+
+      { "name": "Front fan 1", "material": "fan", "min": [-60, 30, 195],  "max": [60, 150, 220] },
+      { "name": "Front fan 2", "material": "fan", "min": [-60, 160, 195], "max": [60, 280, 220] },
+      { "name": "Front fan 3", "material": "fan", "min": [-60, 290, 195], "max": [60, 410, 220] },
+      { "name": "Rear fan",    "material": "fan", "min": [-80, 310, -233], "max": [40, 430, -208] },
+
+      { "name": "Front wood panel", "material": "wood", "min": [-115, 14, 225], "max": [-55, 456, 237.5], "cornerRadius": 2 },
+      { "name": "Front mesh panel", "material": "mesh", "min": [-55, 14, 225],  "max": [115, 456, 237.5], "cornerRadius": 2 }
+    ]
+  }
+}
