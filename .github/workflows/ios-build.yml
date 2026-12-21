@@ -23,7 +23,9 @@ jobs:
 
   ios:
     name: Build iOS app (macOS)
-    runs-on: macos-26
+    # Intel runner: GitHub reports arm64 macOS capacity constraints (jobs were
+    # cancelled unassigned). Both build iOS apps identically.
+    runs-on: macos-26-intel
     timeout-minutes: 45
     env:
       SCHEME: ARPCSpace
