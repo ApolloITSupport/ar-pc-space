@@ -11,7 +11,7 @@ struct ARPCSpaceApp: App {
         BillboardMarker.registerComponent()
     }
 
-    var body: some Scene {
+    var body: some SwiftUI.Scene {
         WindowGroup {
             HomeView()
                 .environmentObject(catalog)

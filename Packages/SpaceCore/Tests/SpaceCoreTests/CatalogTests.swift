@@ -60,7 +60,7 @@ final class CatalogTests: XCTestCase {
         let assessment = FitEvaluator.assess(report, requirements: .pcCaseDefault)
         let placement = Placement(productID: "montech-xr-wood-white", pose: Pose(position: Vec3(1, 2, 3), yaw: 0.5),
                                   label: "By the desk", snapshot: ClearanceSnapshot(report: report, assessment: assessment))
-        let space = SavedSpace(name: "Office", hasRoomModel: true, layouts: [Layout(name: "Option A", placements: [placement])])
+        let space = SavedSpace(name: "Office", hasRoomModel: true, layouts: [PlacementLayout(name: "Option A", placements: [placement])])
         let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
         let decoded = try dec.decode(SavedSpace.self, from: enc.encode(space))

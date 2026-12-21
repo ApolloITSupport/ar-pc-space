@@ -48,7 +48,7 @@ public struct Placement: Codable, Sendable, Hashable, Identifiable {
 }
 
 /// A named arrangement of placements (e.g. "Under desk, left").
-public struct Layout: Codable, Sendable, Hashable, Identifiable {
+public struct PlacementLayout: Codable, Sendable, Hashable, Identifiable {
     public var id: UUID
     public var name: String
     public var placements: [Placement]
@@ -76,16 +76,16 @@ public struct SavedSpace: Codable, Sendable, Hashable, Identifiable {
     public var hasWorldMap: Bool
     public var hasUSDZ: Bool
     public var summary: String?
-    public var layouts: [Layout]
+    public var layouts: [PlacementLayout]
 
     public init(id: UUID = UUID(), name: String, createdAt: Date = Date(), hasRoomModel: Bool = false,
-                hasWorldMap: Bool = false, hasUSDZ: Bool = false, summary: String? = nil, layouts: [Layout] = []) {
+                hasWorldMap: Bool = false, hasUSDZ: Bool = false, summary: String? = nil, layouts: [PlacementLayout] = []) {
         self.id = id; self.name = name; self.createdAt = createdAt; self.updatedAt = createdAt
         self.hasRoomModel = hasRoomModel; self.hasWorldMap = hasWorldMap; self.hasUSDZ = hasUSDZ
         self.summary = summary; self.layouts = layouts
     }
 
-    public var allPlacements: [(layout: Layout, placement: Placement)] {
+    public var allPlacements: [(layout: PlacementLayout, placement: Placement)] {
         layouts.flatMap { l in l.placements.map { (l, $0) } }
     }
 }

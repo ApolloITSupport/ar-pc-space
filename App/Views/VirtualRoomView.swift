@@ -310,7 +310,7 @@ private struct VirtualRoomContainer: UIViewRepresentable {
 
 struct VirtualRoomView: View {
     let space: SavedSpace
-    let layout: Layout
+    let layout: PlacementLayout
     let room: RoomModel
 
     @EnvironmentObject private var catalog: CatalogStore
@@ -323,14 +323,14 @@ struct VirtualRoomView: View {
 
 private struct VirtualRoomSessionView: View {
     let space: SavedSpace
-    let layout: Layout
+    let layout: PlacementLayout
     @StateObject private var controller: VirtualRoomController
     @ObservedObject private var settings: SettingsStore
     @EnvironmentObject private var catalog: CatalogStore
     @EnvironmentObject private var spaces: SpaceStore
     @State private var savedMessage: String?
 
-    init(space: SavedSpace, layout: Layout, room: RoomModel, catalog: CatalogStore, settings: SettingsStore) {
+    init(space: SavedSpace, layout: PlacementLayout, room: RoomModel, catalog: CatalogStore, settings: SettingsStore) {
         self.space = space
         self.layout = layout
         _controller = StateObject(wrappedValue: VirtualRoomController(room: room, placements: layout.placements,

@@ -108,7 +108,7 @@ final class SpaceStore: ObservableObject {
     // MARK: Layout helpers
 
     /// Adds or replaces a layout in a space and saves it.
-    func upsert(layout: Layout, in spaceID: UUID) {
+    func upsert(layout: PlacementLayout, in spaceID: UUID) {
         guard var s = space(id: spaceID) else { return }
         var l = layout
         l.updatedAt = Date()

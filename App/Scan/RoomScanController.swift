@@ -104,7 +104,7 @@ final class RoomScanController: ObservableObject {
                 space.hasWorldMap = true
             }
             space.summary = summary
-            space.layouts = [Layout(name: "Option A")]
+            space.layouts = [PlacementLayout(name: "Option A")]
             store.save(space)
             arSession.pause()
             state = .saved(space.id)

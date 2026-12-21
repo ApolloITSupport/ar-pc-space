@@ -391,7 +391,7 @@ struct SaveLayoutSheet: View {
         } else {
             spaces.save(space)
         }
-        let layout = Layout(name: layoutName.isEmpty ? "Layout" : layoutName, placements: placements)
+        let layout = PlacementLayout(name: layoutName.isEmpty ? "Layout" : layoutName, placements: placements)
         spaces.upsert(layout: layout, in: space.id)
         if error == nil { dismiss() }
     }

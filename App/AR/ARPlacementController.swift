@@ -57,6 +57,7 @@ final class ARPlacementController: NSObject, ObservableObject {
 
     // MARK: Internal state
 
+    @MainActor
     private final class PlacedItem {
         let id: UUID
         let product: ProductSpec

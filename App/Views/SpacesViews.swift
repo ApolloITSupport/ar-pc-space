@@ -130,7 +130,7 @@ struct SpaceDetailView: View {
                     offsets.map { space.layouts[$0].id }.forEach { spaces.deleteLayout($0, in: space.id) }
                 }
                 Button {
-                    spaces.upsert(layout: Layout(name: "Option \(space.layouts.count + 1)"), in: space.id)
+                    spaces.upsert(layout: PlacementLayout(name: "Option \(space.layouts.count + 1)"), in: space.id)
                 } label: {
                     Label("New layout", systemImage: "plus")
                 }
@@ -164,7 +164,7 @@ struct SpaceDetailView: View {
         }
     }
 
-    private func openAR(space: SavedSpace, layout: Layout, room: RoomModel?) {
+    private func openAR(space: SavedSpace, layout: PlacementLayout, room: RoomModel?) {
         guard let map = spaces.worldMap(for: space.id) else { return }
         arContext = ARLaunchContext(spaceID: space.id, layoutID: layout.id, worldMap: map, roomModel: room,
                                     placements: layout.placements)
