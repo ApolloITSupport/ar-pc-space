@@ -776,7 +776,7 @@ final class ARPlacementController: NSObject, ObservableObject {
             guard maxT - minT >= 0.25, maxY - minY >= 0.25,
                   minY < baseY + height, maxY > baseY + 0.05 else { continue }
             // A short unclassified plane is probably a monitor or box.
-            if settings.assumeCleared, plane.classification == .none,
+            if settings.assumeCleared, case .none = plane.classification,
                maxY < baseY + height + Float(engine.configuration.fixedHeightAboveTop / 1000) { continue }
             let mid = first + tangent * ((minT + maxT) / 2)
             walls.append(SnapWall(id: plane.identifier.uuidString,
