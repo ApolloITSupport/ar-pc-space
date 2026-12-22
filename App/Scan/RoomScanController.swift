@@ -106,6 +106,7 @@ final class RoomScanController: ObservableObject {
             space.summary = summary
             space.layouts = [PlacementLayout(name: "Option A")]
             store.save(space)
+            if let message = store.lastError { state = .failed(message); return }
             arSession.pause()
             state = .saved(space.id)
         } catch {

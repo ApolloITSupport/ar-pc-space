@@ -117,4 +117,26 @@ final class NoisyMeshTests: XCTestCase {
         XCTAssertEqual(report.face(.rear)?.distance ?? -1, 120, accuracy: 1)
         XCTAssertEqual(report.face(.rear)?.confidence, .measured)
     }
+
+    /// A skewed item beside only the front of the case: the fit must not be
+    /// extended along the whole side, where there is nothing.
+    func testShortSkewedItemIsNotExtrapolated() {
+        let box = OrientedBox(pose: Pose(position: .zero), dimensions: xr)
+        // Face runs z 100...240, from 100 mm away at z = 100 to 140 mm at z = 240.
+        let item = grid(id: "item", cls: .object, uRange: 100...240, vRange: 0...456, step: 20, noise: 0, noiseAxis: .unitX, seed: 1) { u, v in
+            Vec3(115 + 100 + (u - 100) * 40 / 140, v, u)
+        }
+        let right = ClearanceEngine().evaluate(box: box, obstacles: [item], trackingReliable: true).face(.right)
+        XCTAssertEqual(right?.distance ?? -1, 104, accuracy: 6)
+    }
+
+    /// A saved room's approximate wall must not replace the live LiDAR wall.
+    func testLiveWallBeatsSavedRoomWall() {
+        let box = OrientedBox(pose: Pose(position: .zero), dimensions: xr)
+        let saved = ObstacleMesh(id: "saved", source: .roomPlan(.high), triangles: noisyRearWall(z: -237.5 - 60, noise: 0).triangles, surfaceClass: .wall)
+        let rear = ClearanceEngine().evaluate(box: box, obstacles: [noisyRearWall(z: -237.5 - 100, noise: 0), saved],
+                                              trackingReliable: true).face(.rear)
+        XCTAssertEqual(rear?.distance ?? -1, 100, accuracy: 0.01)
+        XCTAssertEqual(rear?.confidence, .measured)
+    }
 }

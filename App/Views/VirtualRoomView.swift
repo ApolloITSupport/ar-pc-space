@@ -125,7 +125,9 @@ final class VirtualRoomController: NSObject, ObservableObject, UIGestureRecogniz
     private func surfaceHit(at point: CGPoint) -> ObstacleHit? {
         guard let ray = arView.ray(through: point) else { return nil }
         let r = Ray(origin: Vec3(metres: ray.origin), direction: Vec3(Double(ray.direction.x), Double(ray.direction.y), Double(ray.direction.z)))
-        guard let hit = ObstacleRaycaster.cast(r, into: roomObstacles, maxDistance: 50_000), abs(hit.normal.y) > 0.7 else { return nil }
+        // Look through walls: from outside the room they are in front of the floor.
+        let surfaces = roomObstacles.filter { !($0.classes.first?.isWallLike ?? false) }
+        guard let hit = ObstacleRaycaster.cast(r, into: surfaces, maxDistance: 50_000), abs(hit.normal.y) > 0.7 else { return nil }
         return hit
     }
 
@@ -141,6 +143,7 @@ final class VirtualRoomController: NSObject, ObservableObject, UIGestureRecogniz
         let yaw = atan2(cam.x - hit.point.x, cam.z - hit.point.z)
         addItem(product: product, pose: Pose(position: hit.point, yaw: yaw), id: id)
         isPlacing = false
+        toast = nil
         selectedID = id
         refreshAll()
     }
@@ -372,7 +375,8 @@ private struct VirtualRoomSessionView: View {
                         var updated = layout
                         updated.placements = controller.currentPlacements()
                         spaces.upsert(layout: updated, in: space.id)
-                        savedMessage = "Saved to \(layout.name)."
+                        controller.toast = nil
+                        savedMessage = spaces.lastError ?? "Saved to \(layout.name)."
                     } label: { icon("square.and.arrow.down") }
                 }
             }

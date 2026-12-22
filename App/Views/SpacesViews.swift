@@ -166,7 +166,7 @@ struct SpaceDetailView: View {
 
     private func openAR(space: SavedSpace, layout: PlacementLayout, room: RoomModel?) {
         guard let map = spaces.worldMap(for: space.id) else { return }
-        arContext = ARLaunchContext(spaceID: space.id, layoutID: layout.id, worldMap: map, roomModel: room,
+        arContext = ARLaunchContext(spaceID: space.id, worldMap: map, roomModel: room,
                                     placements: layout.placements)
         showAR = true
     }
@@ -218,7 +218,8 @@ struct CompareView: View {
     @EnvironmentObject private var catalog: CatalogStore
 
     private var rows: [(layout: String, placement: Placement)] {
-        let lookup = Dictionary(uniqueKeysWithValues: space.allPlacements.map { ($0.placement.id, $0.layout.name) })
+        // Layouts saved by older versions can share placement ids.
+        let lookup = Dictionary(space.allPlacements.map { ($0.placement.id, $0.layout.name) }, uniquingKeysWith: { first, _ in first })
         return PlacementRanking.rank(space.allPlacements.map(\.placement)).map { (lookup[$0.id] ?? "", $0) }
     }
 

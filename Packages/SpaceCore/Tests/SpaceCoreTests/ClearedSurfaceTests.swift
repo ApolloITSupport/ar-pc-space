@@ -75,4 +75,19 @@ final class ClearedSurfaceTests: XCTestCase {
         XCTAssertNil(evaluate([plane(top: 500)]).face(.left)?.distance, "monitor")
         XCTAssertEqual(evaluate([plane(top: 1800)]).face(.left)?.distance ?? -1, 85, accuracy: 0.01, "wardrobe")
     }
+
+    /// ARKit often fails to label a wall. It runs up past the case, unlike a
+    /// monitor, so it must not be treated as something you can clear away.
+    func testUnlabelledMeshWallStillCounts() {
+        func mesh(top: Double) -> ObstacleMesh {
+            var tris: [Triangle] = []
+            for z in stride(from: -400.0, to: 400, by: 50) { for y in stride(from: 0.0, to: top, by: 50) {
+                let a = Vec3(-175, y, z), b = Vec3(-175, y, z + 50), c = Vec3(-175, y + 50, z + 50), d = Vec3(-175, y + 50, z)
+                tris += [Triangle(a, b, c), Triangle(a, c, d)]
+            } }
+            return ObstacleMesh(id: "m", source: .lidarMesh, triangles: tris, surfaceClass: .unclassified)
+        }
+        XCTAssertEqual(evaluate([mesh(top: 2000)]).face(.left)?.distance ?? -1, 60, accuracy: 0.01)
+        XCTAssertNil(evaluate([mesh(top: 500)]).face(.left)?.distance, "monitor")
+    }
 }

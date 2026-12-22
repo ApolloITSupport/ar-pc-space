@@ -46,6 +46,9 @@ public struct ClearanceConfiguration: Sendable, Hashable {
     /// A ray's hit on an ARKit-fitted plane is used instead of the mesh hit
     /// when both are within this distance (the plane is less noisy).
     public var planeAgreementTolerance: Millimetres = 50
+    /// Saved-room geometry this close in front of live LiDAR geometry is the
+    /// same surface, so the live measurement is used.
+    public var roomPlanAgreementTolerance: Millimetres = 150
     /// Hits within this distance of the nearest one form the "nearest
     /// surface" that is plane-fitted.
     public var nearestSurfaceBand: Millimetres = 60
@@ -73,7 +76,7 @@ public struct ClearanceConfiguration: Sendable, Hashable {
     public var minLidarTrianglesForCollision: Int = 4
     /// Vertical tolerance for "resting on a surface".
     public var supportTolerance: Millimetres = 25
-    /// An unclassified vertical plane reaching this far above the product is
+    /// An unclassified upright surface reaching this far above the product is
     /// a wall or tall furniture, not a loose item such as a monitor.
     public var fixedHeightAboveTop: Millimetres = 200
 
@@ -203,17 +206,33 @@ public struct ClearanceEngine: Sendable {
 
     /// Loose = scanned geometry that is not a wall, floor or ceiling and is
     /// between the surface and the product's top. Anything higher (a shelf)
-    /// stays, as do tall planes.
+    /// stays, as do upright surfaces that carry on well past the top: ARKit
+    /// often leaves walls unlabelled.
     func splitLooseItems(_ obstacles: [ObstacleMesh], box: OrientedBox) -> (fixed: [ObstacleMesh], loose: [ObstacleMesh]) {
         let low = box.pose.position.y + configuration.supportTolerance
         let top = box.pose.position.y + box.dimensions.height
         let search = box.worldBounds.expanded(by: configuration.maxRange)
+        let tall = top + configuration.fixedHeightAboveTop
+        func column(_ t: Triangle) -> SIMD2<Int>? {
+            guard abs(t.normal.y) < 0.5 else { return nil }
+            let c = t.bounds.center
+            return SIMD2(Int((c.x / 100).rounded(.down)), Int((c.z / 100).rounded(.down)))
+        }
+        // 100 mm floor cells (and neighbours, for noise) with a tall upright surface.
+        var tallColumns = Set<SIMD2<Int>>()
+        for mesh in obstacles where mesh.source == .lidarMesh && mesh.bounds.max.y > tall && mesh.bounds.intersects(search) {
+            for (tri, cls) in zip(mesh.triangles, mesh.classes) where cls.isObjectLike && tri.bounds.max.y > tall {
+                guard let c = column(tri) else { continue }
+                for dx in -1...1 { for dz in -1...1 { tallColumns.insert(SIMD2(c.x + dx, c.y + dz)) } }
+            }
+        }
         var fixed: [ObstacleMesh] = [], loose: [ObstacleMesh] = []
         for mesh in obstacles where !mesh.triangles.isEmpty && mesh.bounds.intersects(search) {
-            let isTallPlane = mesh.source == .plane && mesh.bounds.max.y > top + configuration.fixedHeightAboveTop
+            let isTallPlane = mesh.source == .plane && mesh.bounds.max.y > tall
             guard mesh.source.isMeasuredSensorData, !isTallPlane else { fixed.append(mesh); continue }
             let isLoose = zip(mesh.triangles, mesh.classes).map { tri, cls in
                 cls.isObjectLike && tri.bounds.max.y > low && tri.bounds.min.y < top
+                    && !(column(tri).map(tallColumns.contains) ?? false)
             }
             guard isLoose.contains(true) else { fixed.append(mesh); continue }
             func part(_ wanted: Bool) -> ObstacleMesh {
@@ -283,8 +302,9 @@ public struct ClearanceEngine: Sendable {
             var measuredAt = nearest.sample
             if let fit = Self.fitPlane(band.map { (Self.faceCoordinates($0.sample, face: face), $0.distance) }),
                fit.rms <= cfg.maxPlaneFitResidual {
-                // Closest point of the fitted surface over the sampled face area.
-                let predicted = samples.map { ($0, fit.predict(Self.faceCoordinates($0, face: face))) }
+                // Closest point of the fitted surface, only where it was hit:
+                // extending a small item's slope along the face invents gaps.
+                let predicted = band.map { ($0.sample, fit.predict(Self.faceCoordinates($0.sample, face: face))) }
                 if let best = predicted.min(by: { $0.1 < $1.1 }) {
                     distance = max(0, best.1)
                     measuredAt = best.0
@@ -341,6 +361,16 @@ public struct ClearanceEngine: Sendable {
     /// they agree (the plane is the flatter estimate of the same wall), but
     /// keeping a nearer mesh hit when something stands in front of the plane.
     public func castPreferringPlanes(_ ray: Ray, others: [ObstacleMesh], planes: [ObstacleMesh]) -> ObstacleHit? {
+        let cfg = configuration
+        func isSavedRoom(_ m: ObstacleMesh) -> Bool { if case .roomPlan = m.source { return true } else { return false } }
+        let live = castLive(ray, others: others.filter { !isSavedRoom($0) }, planes: planes)
+        let saved = ObstacleRaycaster.cast(ray, into: others.filter(isSavedRoom), maxDistance: cfg.maxRange,
+                                           minIncidenceCosine: cfg.minIncidenceCosine)
+        guard let live, let saved else { return live ?? saved }
+        return saved.distance < live.distance - cfg.roomPlanAgreementTolerance ? saved : live
+    }
+
+    private func castLive(_ ray: Ray, others: [ObstacleMesh], planes: [ObstacleMesh]) -> ObstacleHit? {
         let cfg = configuration
         let meshHit = ObstacleRaycaster.cast(ray, into: others, maxDistance: cfg.maxRange,
                                              minIncidenceCosine: cfg.minIncidenceCosine)

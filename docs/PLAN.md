@@ -145,7 +145,7 @@ and their limits.
 ## 6. Development stages
 
 1. SpaceCore: geometry, clearance engine, fit rules, catalogue, persistence,
-   with 45 unit tests (run on Linux and macOS in CI). **Done.**
+   with 48 unit tests (run on Linux and macOS in CI). **Done.**
 2. Product JSON with official dimensions and validator. **Done.**
 3. AR placement: LiDAR session, reticle footprint, anchoring, drag/rotate,
    no scaling, reset/remove, tracking feedback, recalibrate. **Done.**

@@ -533,7 +533,7 @@ struct SaveLayoutSheet: View {
     @State private var saving = false
     @State private var error: String?
 
-    private var existingSpace: SavedSpace? { controller.context.spaceID.flatMap { spaces.space(id: $0) } }
+    private var existingSpace: SavedSpace? { controller.savedSpaceID.flatMap { spaces.space(id: $0) } }
 
     var body: some View {
         NavigationStack {
@@ -577,6 +577,7 @@ struct SaveLayoutSheet: View {
 
     private func save() async {
         saving = true
+        error = nil
         defer { saving = false }
         let placements = controller.currentPlacements()
         var space = existingSpace ?? SavedSpace(name: spaceName.isEmpty ? "My room" : spaceName)
@@ -599,7 +600,10 @@ struct SaveLayoutSheet: View {
             spaces.save(space)
         }
         let layout = PlacementLayout(name: layoutName.isEmpty ? "Layout" : layoutName, placements: placements)
+        // Further saves in this session go to the same space.
+        controller.savedSpaceID = space.id
         spaces.upsert(layout: layout, in: space.id)
+        if let message = spaces.lastError { error = message }
         if error == nil { dismiss() }
     }
 }

@@ -9,7 +9,6 @@ import UIKit
 struct ARLaunchContext {
     /// Saved space to relocalise into (nil = fresh session).
     var spaceID: UUID?
-    var layoutID: UUID?
     var worldMap: ARWorldMap?
     var roomModel: RoomModel?
     var placements: [Placement] = []
@@ -45,6 +44,9 @@ final class ARPlacementController: NSObject, ObservableObject {
     @Published var pendingProduct: ProductSpec? { didSet { rebuildReticle() } }
     @Published private(set) var relocalization: RelocalizationState = .notApplicable
     @Published var toast: String?
+    /// The space this session shares coordinates with, so it is safe to save
+    /// into: set once relocalised or first saved, cleared by Recalibrate.
+    @Published var savedSpaceID: UUID?
     /// Point-to-point measuring mode (for checking LiDAR against a tape).
     @Published var isMeasuring = false { didSet { if !isMeasuring { clearMeasurement() } } }
     @Published private(set) var measurePointCount = 0
@@ -132,7 +134,6 @@ final class ARPlacementController: NSObject, ObservableObject {
     private var measurePreview: SIMD3<Float>?
     private var measureSources: [String] = []
     private var pointCapture: PointCapture?
-    private var sawRelocalizing = false
     private var started = false
     private var lastAppliedSettings: (Bool, Bool, Bool, Bool)?
 
@@ -221,6 +222,7 @@ final class ARPlacementController: NSObject, ObservableObject {
         pendingRestore.removeAll()
         roomObstacles.removeAll()
         relocalization = .notApplicable
+        savedSpaceID = nil
         runSession(reset: true)
         isPlacing = true
         toast = "AR session reset. Scan the area again, then place the case."
@@ -546,9 +548,9 @@ final class ARPlacementController: NSObject, ObservableObject {
 
     /// What a one-finger drag is doing.
     private enum DragMode {
-        /// Moving at a fixed height (the surface the item stands on), keeping
+        /// Moving on the horizontal plane through the touched point, keeping
         /// the finger's offset from the footprint centre.
-        case move(offset: SIMD3<Float>, surfaceY: Float)
+        case move(offset: SIMD3<Float>, planeY: Float)
         /// Turning: the finger's screen angle around the item's on-screen
         /// centre drives the yaw. Screen space stays stable even when a desk
         /// is seen almost edge-on, where floor-plane angles jump wildly.
@@ -625,12 +627,16 @@ final class ARPlacementController: NSObject, ObservableObject {
             if let touched = itemID(at: point), touched != id { selectedID = touched }
             guard let item = placed[selectedID ?? id] else { return }
             let base = item.pose.position.metres
-            let floor = pointOnHorizontalPlane(point, y: base.y)
+            let onModel = itemID(at: point) == item.id
+            // The touched height, not the base: a ray through the top of the
+            // case may only reach the desk far behind it, or never.
+            let planeY = onModel ? (arView.hitTest(point).first?.position.y ?? base.y) : base.y
+            let floor = pointOnHorizontalPlane(point, y: planeY)
             // Touching the case (or right at its base) moves it; touching
             // anywhere else, including the ring, turns it.
-            if itemID(at: point) == item.id || floor.map({ footprintContains(item, $0, margin: 30) }) == true,
-               let floor {
-                dragMode = .move(offset: SIMD3<Float>(base.x - floor.x, 0, base.z - floor.z), surfaceY: base.y)
+            if onModel || floor.map({ footprintContains(item, $0, margin: 30) }) == true {
+                guard let floor else { return } // seen exactly edge-on
+                dragMode = .move(offset: base - floor, planeY: planeY)
                 interaction = .moving
             } else if let angle = screenAngle(point, around: item) {
                 dragMode = .rotate(lastScreenAngle: angle, yaw: item.pose.yaw)
@@ -642,11 +648,11 @@ final class ARPlacementController: NSObject, ObservableObject {
         case .changed:
             guard let mode = dragMode, let item = placed[selectedID ?? id] else { return }
             switch mode {
-            case .move(let offset, let surfaceY):
+            case .move(let offset, let planeY):
                 // Height stays on the surface the item stands on while
                 // dragging: following whatever is under the finger dropped
                 // the case off the desk whenever the finger passed its edge.
-                guard let floor = pointOnHorizontalPlane(point, y: surfaceY) else { return }
+                guard let floor = pointOnHorizontalPlane(point, y: planeY) else { return }
                 var pose = item.pose
                 let target = floor + offset
                 // Ignore single-frame jumps (tracking hiccups).
@@ -689,11 +695,6 @@ final class ARPlacementController: NSObject, ObservableObject {
             // A twist takes over from any one-finger drag that started with
             // the first finger, so the case never moves while twisting.
             isTwisting = true
-            if case .move(_, let surfaceY) = dragMode {
-                var pose = item.pose
-                pose.position.y = Double(surfaceY) * 1000
-                setWorldPose(item, pose)
-            }
             dragMode = nil
             twistYaw = item.pose.yaw
             twistPosition = item.pose.position
@@ -1149,7 +1150,8 @@ final class ARPlacementController: NSObject, ObservableObject {
     func currentPlacements() -> [Placement] {
         order.compactMap { id in
             guard let item = placed[id] else { return nil }
-            return Placement(id: id, productID: item.product.id, pose: item.pose.normalized,
+            // New id: every AR save makes a new layout, and ids are unique per space.
+            return Placement(productID: item.product.id, pose: item.pose.normalized,
                              label: item.product.shortName, snapshot: snapshot(for: item))
         }
     }
@@ -1196,10 +1198,10 @@ final class ARPlacementController: NSObject, ObservableObject {
         if newTracking != tracking { tracking = newTracking }
         if status != mapping { mapping = status }
 
-        if case .limited(.relocalizing) = state { sawRelocalizing = true }
         if case .normal = state {
             if context.worldMap != nil, relocalization == .relocalizing {
                 relocalization = .relocalized
+                savedSpaceID = context.spaceID
                 restorePendingPlacements()
             } else if context.worldMap == nil, !pendingRestore.isEmpty {
                 restorePendingPlacements()

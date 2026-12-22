@@ -62,6 +62,7 @@ final class SpaceStore: ObservableObject {
     func save(_ space: SavedSpace) {
         var s = space
         s.updatedAt = Date()
+        lastError = nil
         do {
             let data = try encoder.encode(s)
             try data.write(to: directory(for: s.id).appendingPathComponent(FileName.space), options: .atomic)
