@@ -110,6 +110,8 @@ final class ARPlacementController: NSObject, ObservableObject {
     private var meshCache: [UUID: ObstacleMesh] = [:]
     /// Vertical planes ARKit fitted to LiDAR data (walls).
     private var planeCache: [UUID: ObstacleMesh] = [:]
+    /// Large horizontal planes (desk, floor, shelf).
+    private var surfaceCache: [UUID: ObstacleMesh] = [:]
     private let measureAnchor = AnchorEntity(world: .zero)
     private var measurePoints: [SIMD3<Float>] = []
     private var dirtyMeshes: [UUID: ARMeshAnchor] = [:]
@@ -213,6 +215,7 @@ final class ARPlacementController: NSObject, ObservableObject {
         removeAll()
         meshCache.removeAll()
         planeCache.removeAll()
+        surfaceCache.removeAll()
         dirtyMeshes.removeAll()
         isMeasuring = false
         pendingRestore.removeAll()
@@ -259,8 +262,25 @@ final class ARPlacementController: NSObject, ObservableObject {
     private var screenCenter: CGPoint { CGPoint(x: arView.bounds.midX, y: arView.bounds.midY) }
 
     private func raycastHorizontal(_ point: CGPoint) -> ARRaycastResult? {
-        if let r = arView.raycast(from: point, allowing: .existingPlaneGeometry, alignment: .horizontal).first { return r }
+        let hits = arView.raycast(from: point, allowing: .existingPlaneGeometry, alignment: .horizontal)
+        if let r = supportHit(hits) { return r }
+        // An estimated plane may be the top of an item, so only use one when
+        // items count as part of the scene (or there is no LiDAR).
+        if hasLiDAR && settings.assumeCleared { return nil }
         return arView.raycast(from: point, allowing: .estimatedPlane, alignment: .horizontal).first
+    }
+
+    /// First hit on a plane big enough to stand the case on: skips the tops of
+    /// boxes, books and similar items, so the desk under them is found.
+    private func supportHit(_ hits: [ARRaycastResult]) -> ARRaycastResult? {
+        guard settings.assumeCleared else { return hits.first }
+        return hits.first { ($0.anchor as? ARPlaneAnchor).map(Self.isSupportSurface) ?? false }
+    }
+
+    /// shortcut: size alone separates desks from item tops, so a printer lid
+    /// or monitor riser over 0.15 m² counts; revisit if that comes up.
+    private static func isSupportSurface(_ plane: ARPlaneAnchor) -> Bool {
+        plane.planeExtent.width * plane.planeExtent.height >= 0.15
     }
 
     private func yawFacingCamera(from position: SIMD3<Float>) -> Double {
@@ -493,21 +513,17 @@ final class ARPlacementController: NSObject, ObservableObject {
     /// Rotates the selected item so its rear faces the nearest detected wall,
     /// and moves it so the rear clearance equals the configured requirement.
     func alignSelectedToWall() {
-        guard let id = selectedID, let item = placed[id], let frame = arView.session.currentFrame else { return }
+        guard let id = selectedID, let item = placed[id] else { return }
         let p = item.pose.position.metres
         var best: (distance: Float, normal: SIMD3<Float>)?
-        for case let plane as ARPlaneAnchor in frame.anchors where plane.alignment == .vertical {
-            var n = SIMD3<Float>(plane.transform.columns.1.x, 0, plane.transform.columns.1.z)
-            guard simd_length(n) > 0.5 else { continue }
-            n = simd_normalize(n)
-            let center = (plane.transform * SIMD4<Float>(plane.center, 1))
-            let c = SIMD3<Float>(center.x, center.y, center.z)
-            var d = simd_dot(p - c, n)
+        for wall in snapWalls(baseY: p.y, height: Float(item.product.dimensions.height / 1000)) {
+            var n = wall.normal.direction
+            let offset = p - wall.point.metres
+            var d = simd_dot(offset, n)
             if d < 0 { n = -n; d = -d }
-            // Ignore planes whose extent is far to the side of the item.
-            let lateral = simd_length((p - c) - n * simd_dot(p - c, n))
-            let halfExtent = max(plane.planeExtent.width, plane.planeExtent.height) / 2 + 0.5
-            guard lateral <= halfExtent, d < 2.0 else { continue }
+            // Ignore walls that end far to the side of the item.
+            let beside = offset - n * d
+            guard simd_length(SIMD2(beside.x, beside.z)) <= Float(wall.halfLength / 1000) + 0.5, d < 2.0 else { continue }
             if best == nil || d < best!.distance { best = (d, n) }
         }
         guard let wall = best else {
@@ -713,11 +729,12 @@ final class ARPlacementController: NSObject, ObservableObject {
         let down = Ray(origin: origin, direction: Vec3(0, -1, 0))
         var candidates: [Double] = []
         if let hit = ObstacleRaycaster.cast(down, into: Array(meshCache.values), maxDistance: 2500) {
-            candidates.append(hit.point.y)
+            // Mesh above the base may be an item, which must not lift the case.
+            candidates.append(settings.assumeCleared ? min(hit.point.y, base.y) : hit.point.y)
         }
         let query = ARRaycastQuery(origin: origin.metres, direction: SIMD3<Float>(0, -1, 0),
                                    allowing: .existingPlaneGeometry, alignment: .horizontal)
-        if let hit = arView.session.raycast(query).first {
+        if let hit = supportHit(arView.session.raycast(query)) {
             candidates.append(Double(hit.worldTransform.translation.y) * 1000)
         }
         // The highest surface under the centre is what it stands on.
@@ -758,6 +775,9 @@ final class ARPlacementController: NSObject, ObservableObject {
             }
             guard maxT - minT >= 0.25, maxY - minY >= 0.25,
                   minY < baseY + height, maxY > baseY + 0.05 else { continue }
+            // A short unclassified plane is probably a monitor or box.
+            if settings.assumeCleared, plane.classification == .none,
+               maxY < baseY + height + Float(engine.configuration.fixedHeightAboveTop / 1000) { continue }
             let mid = first + tangent * ((minT + maxT) / 2)
             walls.append(SnapWall(id: plane.identifier.uuidString,
                                   point: Vec3(metres: SIMD3<Float>(mid.x, (minY + maxY) / 2, mid.z)),
@@ -1091,10 +1111,13 @@ final class ARPlacementController: NSObject, ObservableObject {
         let box = item.box
         let obstacles = obstacles(excluding: id)
         let reliable = tracking.isReliable
+        let surfaces = Array(surfaceCache.values)
+        let assumeCleared = settings.assumeCleared
         let engine = engine
         let requirements = settings.requirements
         Task.detached(priority: .userInitiated) { [weak self] in
-            let report = engine.evaluate(box: box, obstacles: obstacles, trackingReliable: reliable)
+            let report = engine.evaluate(box: box, obstacles: obstacles, surfaces: surfaces,
+                                         assumeCleared: assumeCleared, trackingReliable: reliable)
             let assessment = FitEvaluator.assess(report, requirements: requirements)
             await MainActor.run {
                 guard let self else { return }
@@ -1116,7 +1139,8 @@ final class ARPlacementController: NSObject, ObservableObject {
     /// Synchronous evaluation of any item (used when saving).
     private func snapshot(for item: PlacedItem) -> ClearanceSnapshot? {
         guard canMeasure else { return nil }
-        let report = engine.evaluate(box: item.box, obstacles: obstacles(excluding: item.id), trackingReliable: tracking.isReliable)
+        let report = engine.evaluate(box: item.box, obstacles: obstacles(excluding: item.id), surfaces: Array(surfaceCache.values),
+                                     assumeCleared: settings.assumeCleared, trackingReliable: tracking.isReliable)
         return ClearanceSnapshot(report: report, assessment: FitEvaluator.assess(report, requirements: settings.requirements))
     }
 
@@ -1156,9 +1180,11 @@ final class ARPlacementController: NSObject, ObservableObject {
     }
 
     fileprivate func updatePlane(_ plane: ARPlaneAnchor) {
-        // Only vertical planes: horizontal surfaces are handled by the mesh
-        // and placement raycasts.
-        guard hasLiDAR, plane.alignment == .vertical else { return }
+        guard hasLiDAR else { return }
+        if plane.alignment == .horizontal {
+            surfaceCache[plane.identifier] = Self.isSupportSurface(plane) ? MeshObstacleExtractor.obstacle(from: plane) : nil
+            return
+        }
         switch plane.classification {
         case .wall, .door, .window, .none: planeCache[plane.identifier] = MeshObstacleExtractor.obstacle(from: plane)
         default: planeCache[plane.identifier] = nil
@@ -1232,6 +1258,7 @@ extension ARPlacementController: ARSessionDelegate {
                 meshCache[anchor.identifier] = nil
                 dirtyMeshes[anchor.identifier] = nil
                 planeCache[anchor.identifier] = nil
+                surfaceCache[anchor.identifier] = nil
             }
         }
     }

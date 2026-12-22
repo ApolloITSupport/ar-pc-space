@@ -130,10 +130,20 @@ public enum FitEvaluator {
             }
         }
 
+        // 4. Items left out because the surface is assumed to be cleared.
+        var toClear: [String] = []
+        if report.ignoredInFootprint == true { toClear.append("where the case stands") }
+        for fc in report.ignoredFaces ?? [] {
+            if let d = fc.distance, d < requirements.value(for: fc.face) { toClear.append(fc.face.displayName.lowercased()) }
+        }
+        if !toClear.isEmpty {
+            caveats.insert("Assumes you clear items: \(toClear.joined(separator: ", ")). If one is fixed in place, turn off \u{201C}Assume items are cleared\u{201D}.", at: 0)
+        }
+
         let headline: String
         switch verdict {
         case .fits:
-            headline = confidence == .measured ? "Fits" : "Appears to fit"
+            headline = (confidence == .measured ? "Fits" : "Appears to fit") + (toClear.isEmpty ? "" : " once cleared")
         case .tight:
             headline = "Fits, but tight"
         case .doesNotFit:

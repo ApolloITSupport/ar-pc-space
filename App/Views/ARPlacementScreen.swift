@@ -116,6 +116,7 @@ private struct ARPlacementSessionView: View {
                 Toggle("Dimension guides", isOn: $settings.showDimensionGuides)
                 Toggle("Clearance guides", isOn: $settings.showClearanceGuides)
                 Toggle("Snap to walls", isOn: $settings.snappingEnabled)
+                Toggle("Assume items are cleared", isOn: $settings.assumeCleared)
                 Divider()
                 Button { controller.isMeasuring = true } label: {
                     Label("Measure distance", systemImage: "ruler")
@@ -317,7 +318,7 @@ private struct ARPlacementSessionView: View {
                     .foregroundStyle(controller.reticleFound ? Theme.measured : Theme.estimated)
                 Text(controller.reticleFound
                      ? "\(controller.reticleSurface ?? "Surface") detected: the outline shows the exact footprint"
-                     : "Move the phone slowly over the floor or desk")
+                     : "Move the phone slowly over the floor or desk, aiming at a clear patch")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

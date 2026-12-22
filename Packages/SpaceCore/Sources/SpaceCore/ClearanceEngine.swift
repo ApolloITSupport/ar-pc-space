@@ -73,6 +73,9 @@ public struct ClearanceConfiguration: Sendable, Hashable {
     public var minLidarTrianglesForCollision: Int = 4
     /// Vertical tolerance for "resting on a surface".
     public var supportTolerance: Millimetres = 25
+    /// An unclassified vertical plane reaching this far above the product is
+    /// a wall or tall furniture, not a loose item such as a monitor.
+    public var fixedHeightAboveTop: Millimetres = 200
 
     public init() {}
 }
@@ -164,6 +167,10 @@ public struct ClearanceReport: Sendable, Hashable, Codable {
     public var support: SupportReport
     public var intersection: IntersectionReport
     public var trackingReliable: Bool
+    /// Loose items left out because the surface is assumed to be cleared:
+    /// their distance per face, and whether any stand where the product goes.
+    public var ignoredFaces: [FaceClearance]? = nil
+    public var ignoredInFootprint: Bool? = nil
 
     public func face(_ f: BoxFace) -> FaceClearance? { faces.first { $0.face == f } }
 }
@@ -178,7 +185,50 @@ public struct ClearanceEngine: Sendable {
         self.configuration = configuration
     }
 
-    public func evaluate(box: OrientedBox, obstacles: [ObstacleMesh], trackingReliable: Bool) -> ClearanceReport {
+    /// `surfaces` are large horizontal planes (desk, floor, shelf). They span
+    /// the gaps items leave in the mesh, so the surface is known under them.
+    /// `assumeCleared` leaves loose items out and reports what was ignored.
+    public func evaluate(box: OrientedBox, obstacles: [ObstacleMesh], surfaces: [ObstacleMesh] = [],
+                         assumeCleared: Bool = false, trackingReliable: Bool) -> ClearanceReport {
+        guard assumeCleared else {
+            return evaluateAll(box: box, obstacles: obstacles, surfaces: surfaces, trackingReliable: trackingReliable)
+        }
+        let (fixed, loose) = splitLooseItems(obstacles, box: box)
+        var report = evaluateAll(box: box, obstacles: fixed, surfaces: surfaces, trackingReliable: trackingReliable)
+        let ignored = evaluateAll(box: box, obstacles: loose, surfaces: [], trackingReliable: trackingReliable)
+        report.ignoredFaces = ignored.faces.filter { $0.distance != nil }
+        report.ignoredInFootprint = ignored.intersection.intersects
+        return report
+    }
+
+    /// Loose = scanned geometry that is not a wall, floor or ceiling and is
+    /// between the surface and the product's top. Anything higher (a shelf)
+    /// stays, as do tall planes.
+    func splitLooseItems(_ obstacles: [ObstacleMesh], box: OrientedBox) -> (fixed: [ObstacleMesh], loose: [ObstacleMesh]) {
+        let low = box.pose.position.y + configuration.supportTolerance
+        let top = box.pose.position.y + box.dimensions.height
+        let search = box.worldBounds.expanded(by: configuration.maxRange)
+        var fixed: [ObstacleMesh] = [], loose: [ObstacleMesh] = []
+        for mesh in obstacles where !mesh.triangles.isEmpty && mesh.bounds.intersects(search) {
+            let isTallPlane = mesh.source == .plane && mesh.bounds.max.y > top + configuration.fixedHeightAboveTop
+            guard mesh.source.isMeasuredSensorData, !isTallPlane else { fixed.append(mesh); continue }
+            let isLoose = zip(mesh.triangles, mesh.classes).map { tri, cls in
+                cls.isObjectLike && tri.bounds.max.y > low && tri.bounds.min.y < top
+            }
+            guard isLoose.contains(true) else { fixed.append(mesh); continue }
+            func part(_ wanted: Bool) -> ObstacleMesh {
+                let kept = mesh.triangles.indices.filter { isLoose[$0] == wanted }
+                return ObstacleMesh(id: mesh.id, source: mesh.source, triangles: kept.map { mesh.triangles[$0] },
+                                    classes: kept.map { mesh.classes[$0] }, label: mesh.label)
+            }
+            fixed.append(part(false))
+            loose.append(part(true))
+        }
+        return (fixed, loose)
+    }
+
+    private func evaluateAll(box: OrientedBox, obstacles: [ObstacleMesh], surfaces: [ObstacleMesh],
+                             trackingReliable: Bool) -> ClearanceReport {
         let cfg = configuration
         // Cull meshes far away from the box once, up front.
         let searchBounds = box.worldBounds.expanded(by: cfg.maxRange)
@@ -265,8 +315,8 @@ public struct ClearanceEngine: Sendable {
             faces: faces,
             nearestWall: nearestWall,
             nearestObject: nearestObject,
-            support: support(box: box, obstacles: nearby, tracking: trackingReliable),
-            intersection: intersection(box: box, obstacles: nearby, tracking: trackingReliable),
+            support: support(box: box, obstacles: nearby, surfaces: surfaces, tracking: trackingReliable),
+            intersection: intersection(box: box, obstacles: nearby, surfaces: surfaces, tracking: trackingReliable),
             trackingReliable: trackingReliable)
     }
 
@@ -344,7 +394,7 @@ public struct ClearanceEngine: Sendable {
         return PlaneFit(a: a, b: b, c: c, rms: (sse / n).squareRoot())
     }
 
-    func support(box: OrientedBox, obstacles: [ObstacleMesh], tracking: Bool) -> SupportReport {
+    func support(box: OrientedBox, obstacles: [ObstacleMesh], surfaces: [ObstacleMesh], tracking: Bool) -> SupportReport {
         let cfg = configuration
         let h = box.halfExtents
         let inset = 10.0
@@ -363,7 +413,7 @@ public struct ClearanceEngine: Sendable {
             case .virtualItem, .plane: return false
             default: return true
             }
-        }
+        } + surfaces
         for p in points {
             let origin = box.pose.toWorld(p) + Vec3(0, lift, 0)
             let ray = Ray(origin: origin, direction: Vec3(0, -1, 0))
@@ -394,7 +444,7 @@ public struct ClearanceEngine: Sendable {
                              sunkCount: sunk, surfaceClass: dominant, maxGap: maxGap, confidence: confidence)
     }
 
-    func intersection(box: OrientedBox, obstacles: [ObstacleMesh], tracking: Bool) -> IntersectionReport {
+    func intersection(box: OrientedBox, obstacles: [ObstacleMesh], surfaces: [ObstacleMesh], tracking: Bool) -> IntersectionReport {
         let cfg = configuration
         let h = box.halfExtents
         // Shrunken box, raised off the supporting surface.
@@ -408,14 +458,16 @@ public struct ClearanceEngine: Sendable {
 
         var lidarCount = 0, otherCount = 0
         var classes = Set<SurfaceClass>()
-        for mesh in obstacles where mesh.source != .plane && mesh.bounds.intersects(worldBox) {
+        // A large surface crossing the product is a shelf, even when its mesh
+        // was left out as loose. One plane triangle is enough evidence.
+        for mesh in obstacles.filter({ $0.source != .plane }) + surfaces where mesh.bounds.intersects(worldBox) {
             for (i, tri) in mesh.triangles.enumerated() where tri.bounds.intersects(worldBox) {
                 let local = Triangle(
                     box.toBoxLocal(tri.a) - Vec3(0, centerShiftY, 0),
                     box.toBoxLocal(tri.b) - Vec3(0, centerShiftY, 0),
                     box.toBoxLocal(tri.c) - Vec3(0, centerShiftY, 0))
                 if local.overlapsCenteredBox(halfExtents: shrunkHalf) {
-                    if mesh.source.isMeasuredSensorData { lidarCount += 1 } else { otherCount += 1 }
+                    if mesh.source == .lidarMesh { lidarCount += 1 } else { otherCount += 1 }
                     classes.insert(mesh.classes[i])
                 }
             }

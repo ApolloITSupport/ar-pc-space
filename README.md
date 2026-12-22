@@ -20,6 +20,7 @@ The first product is the **Montech XR WOOD (White)** at Montech's official
 |---|---|
 | **AR placement** | LiDAR scene mesh with classification, floor and desk detection, a footprint preview at exact size, tap to place, drag the case to move it (follows floor ↔ desk height), drag on the ring around it or twist with two fingers to rotate, **snapping** (squares the case up with a nearby wall and pulls a side flush or to its wanted gap, with a haptic tick), a fine-adjust pad (1–50 mm steps along the case's own sides, ±1° turns), align rear to the nearest wall at your wanted gap, reset placement, remove, several products at once. There is **no scale gesture**: models always stay 1:1 |
 | **Measurements** | W, H and D labels in mm and cm on 3D dimension lines; clearance lines from each face; left, right, front, rear and above clearances; nearest wall; nearest object; support check (overhanging desk edge); collision check; fit verdict against your wanted clearances |
+| **Cleared desk** | On by default: loose items on the surface are ignored, so you can check the fit before clearing them. The desk is found under them from ARKit's fitted plane; walls, shelves and tall furniture still count, and the verdict lists what must be cleared |
 | **Measure tool** | Aim a crosshair (or tap) at two points to measure between them. Each point is the median of ~12 frames of high-confidence LiDAR depth (snapped to a wall plane when they agree). Type in your tape value to log the error, and share the report |
 | **Honesty** | Confidence badges on every value, a tracking quality pill, the anchor drift ARKit corrected, measurements paused when tracking is limited, Recalibrate |
 | **Room scanning** | RoomPlan captures walls, floor, doors, windows and furniture. Saved with an ARKit world map, a USDZ export and the raw RoomPlan JSON |
@@ -47,7 +48,7 @@ docs/PLAN.md               Research, design decisions, measurement method, limit
 - **Millimetres everywhere** inside SpaceCore (`Double`). ARKit and RealityKit
   metres are converted only in `SIMDBridging.swift`.
 - **SpaceCore has no Apple-only dependencies**, so all measurement logic is
-  unit-tested on Linux and macOS (40 tests, including noisy-LiDAR simulations and the official dimensions
+  unit-tested on Linux and macOS (45 tests, including noisy-LiDAR simulations and the official dimensions
   of the XR WOOD).
 - **Products are data.** Add a case by adding `Catalog/Products/<id>.json`.
   `ProductValidator` rejects any model whose parts do not exactly span the
