@@ -24,6 +24,7 @@ The first product is the **Montech XR WOOD (White)** at Montech's official
 | **Measure tool** | Aim a crosshair (or tap) at two points to measure between them. Each point is the median of ~12 frames of high-confidence LiDAR depth (snapped to a wall plane when they agree). Type in your tape value to log the error, and share the report |
 | **Honesty** | Confidence badges on every value, a tracking quality pill, the anchor drift ARKit corrected, measurements paused when tracking is limited, Recalibrate |
 | **Room scanning** | RoomPlan captures walls, floor, doors, windows and furniture. Saved with an ARKit world map, a USDZ export and the raw RoomPlan JSON |
+| **Find a case online** | Search for a case that isn't in the catalogue: the app opens a web search, reads sizes off the page, and adds the one you confirm. It is a plain box marked "may not be accurate" everywhere. Your search goes to DuckDuckGo and the sites you open |
 | **Saved spaces** | Place cases in a saved room in 3D without re-scanning; reopen it in AR (relocalises and restores placements); multiple layouts; ranked comparison of placements |
 | **Products** | 3D turntable preview, a to-scale front and side drawing, specs, dimension sources and notes. Products are JSON files, not code |
 
@@ -48,7 +49,7 @@ docs/PLAN.md               Research, design decisions, measurement method, limit
 - **Millimetres everywhere** inside SpaceCore (`Double`). ARKit and RealityKit
   metres are converted only in `SIMDBridging.swift`.
 - **SpaceCore has no Apple-only dependencies**, so all measurement logic is
-  unit-tested on Linux and macOS (48 tests, including noisy-LiDAR simulations and the official dimensions
+  unit-tested on Linux and macOS (54 tests, including noisy-LiDAR simulations and the official dimensions
   of the XR WOOD).
 - **Products are data.** Add a case by adding `Catalog/Products/<id>.json`.
   `ProductValidator` rejects any model whose parts do not exactly span the

@@ -150,11 +150,24 @@ struct ElevationDrawing: View {
 
 struct ProductCatalogView: View {
     @EnvironmentObject private var catalog: CatalogStore
+    @State private var search = ""
+    @State private var findingOnline = false
+
+    private var query: String { search.trimmingCharacters(in: .whitespaces) }
 
     var body: some View {
         List {
+            if !query.isEmpty {
+                Button {
+                    findingOnline = true
+                } label: {
+                    Label("Find \"\(query)\" online", systemImage: "globe")
+                }
+            }
             ForEach(ProductCategory.allCases, id: \.self) { category in
-                let products = catalog.products.filter { $0.category == category }
+                let products = catalog.products.filter {
+                    $0.category == category && (query.isEmpty || $0.displayName.localizedCaseInsensitiveContains(query))
+                }
                 if !products.isEmpty {
                     Section(category.displayName) {
                         ForEach(products) { product in
@@ -167,11 +180,14 @@ struct ProductCatalogView: View {
                                         Text(LengthFormat.dimensions(product.dimensions)).font(.subheadline).foregroundStyle(.secondary)
                                         Text(String(format: "%.1f L · footprint %.0f cm²", product.dimensions.volumeLitres, product.dimensions.footprintAreaCm2))
                                             .font(.caption).foregroundStyle(.secondary)
+                                        if product.dimensionsUnverified == true { UnverifiedSizeLabel() }
                                     }
                                 }
                                 .padding(.vertical, 4)
                             }
+                            .deleteDisabled(product.dimensionsUnverified != true)
                         }
+                        .onDelete { $0.map { products[$0] }.forEach(catalog.delete) }
                     }
                 }
             }
@@ -181,11 +197,13 @@ struct ProductCatalogView: View {
                 }
             }
             Section {
-                Text("More products can be added as JSON files in Catalog/Products without changing app code.")
+                Text("Case not listed? Search for its name, then find it online. Swipe left on a case you added to delete it.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
         .navigationTitle("PC Cases")
+        .searchable(text: $search, prompt: "Search for a case")
+        .sheet(isPresented: $findingOnline, onDismiss: { search = "" }) { CaseSearchView(query: query) }
     }
 }
 
@@ -208,8 +226,10 @@ struct ProductDetailView: View {
                     }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(product.manufacturer.uppercased())
-                        .font(.caption.weight(.bold)).tracking(1).foregroundStyle(Theme.accent)
+                    if !product.manufacturer.isEmpty {
+                        Text(product.manufacturer.uppercased())
+                            .font(.caption.weight(.bold)).tracking(1).foregroundStyle(Theme.accent)
+                    }
                     Text(product.shortName).font(.largeTitle.weight(.bold))
                 }
 
@@ -224,6 +244,7 @@ struct ProductDetailView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Physical dimensions").font(.headline)
                     DimensionsRow(dimensions: product.dimensions)
+                    if product.dimensionsUnverified == true { UnverifiedSizeLabel() }
                     if let note = product.dimensionNotes {
                         Text(note).font(.caption).foregroundStyle(.secondary)
                     }
@@ -236,25 +257,27 @@ struct ProductDetailView: View {
                 }
                 .card()
 
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Specifications").font(.headline).padding(.bottom, 8)
-                    ForEach(product.specifications, id: \.label) { spec in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(spec.label).foregroundStyle(.secondary)
-                                Spacer()
-                                Text(spec.value).multilineTextAlignment(.trailing)
+                if !product.specifications.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Specifications").font(.headline).padding(.bottom, 8)
+                        ForEach(product.specifications, id: \.label) { spec in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(spec.label).foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text(spec.value).multilineTextAlignment(.trailing)
+                                }
+                                .font(.subheadline)
+                                if let note = spec.note {
+                                    Text(note).font(.caption2).foregroundStyle(Theme.estimated)
+                                }
                             }
-                            .font(.subheadline)
-                            if let note = spec.note {
-                                Text(note).font(.caption2).foregroundStyle(Theme.estimated)
-                            }
+                            .padding(.vertical, 8)
+                            Divider()
                         }
-                        .padding(.vertical, 8)
-                        Divider()
                     }
+                    .card()
                 }
-                .card()
 
                 if let notes = product.appearance.notes {
                     VStack(alignment: .leading, spacing: 6) {
@@ -264,17 +287,19 @@ struct ProductDetailView: View {
                     .card()
                 }
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Sources").font(.headline)
-                    ForEach(product.sources, id: \.url) { source in
-                        Button {
-                            if let url = URL(string: source.url) { openURL(url) }
-                        } label: {
-                            Label(source.title, systemImage: "link").font(.footnote)
+                if !product.sources.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Sources").font(.headline)
+                        ForEach(product.sources, id: \.url) { source in
+                            Button {
+                                if let url = URL(string: source.url) { openURL(url) }
+                            } label: {
+                                Label(source.title, systemImage: "link").font(.footnote)
+                            }
                         }
                     }
+                    .card()
                 }
-                .card()
             }
             .padding()
         }

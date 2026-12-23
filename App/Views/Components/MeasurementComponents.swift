@@ -187,3 +187,12 @@ struct ClearanceList: View {
         return "Uneven"
     }
 }
+
+/// Warns that a case's size came from the web.
+struct UnverifiedSizeLabel: View {
+    var body: some View {
+        Label("Size found online, may not be accurate", systemImage: "exclamationmark.triangle.fill")
+            .font(.caption)
+            .foregroundStyle(Theme.estimated)
+    }
+}

@@ -7,6 +7,9 @@ import SpaceCore
 @MainActor
 final class CatalogStore: ObservableObject {
     @Published private(set) var products: [ProductSpec] = []
+    /// Folder for cases the user found online, next to the saved spaces.
+    private let addedURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Cases", isDirectory: true)
     @Published private(set) var loadErrors: [String] = []
 
     init(bundle: Bundle = .main) {
@@ -19,9 +22,17 @@ final class CatalogStore: ObservableObject {
             return
         }
         do {
-            let all = try ProductCatalogLoader.load(directory: dir)
+            var all = try ProductCatalogLoader.load(directory: dir)
             var valid: [ProductSpec] = []
             var errors: [String] = []
+            if FileManager.default.fileExists(atPath: addedURL.path) {
+                // A damaged file here must not hide the bundled cases.
+                do {
+                    all += try ProductCatalogLoader.load(directory: addedURL)
+                } catch {
+                    errors.append("Could not load the cases you added: \(error.localizedDescription)")
+                }
+            }
             for p in all {
                 let problems = ProductValidator.validate(p)
                 if problems.isEmpty { valid.append(p) } else { errors += problems.map(\.description) }
@@ -32,6 +43,25 @@ final class CatalogStore: ObservableObject {
             loadErrors = ["Could not load products: \(error.localizedDescription)"]
         }
     }
+
+    func add(_ product: ProductSpec) throws {
+        try FileManager.default.createDirectory(at: addedURL, withIntermediateDirectories: true)
+        try JSONEncoder().encode(product).write(to: addedFile(product), options: .atomic)
+        products.append(product)
+    }
+
+    /// Deletes a case the user added. Bundled products cannot be deleted.
+    func delete(_ product: ProductSpec) {
+        guard product.dimensionsUnverified == true else { return }
+        do {
+            try FileManager.default.removeItem(at: addedFile(product))
+            products.removeAll { $0.id == product.id }
+        } catch {
+            loadErrors.append("Could not delete \(product.displayName): \(error.localizedDescription)")
+        }
+    }
+
+    private func addedFile(_ product: ProductSpec) -> URL { addedURL.appendingPathComponent("\(product.id).json") }
 
     func product(id: String) -> ProductSpec? { products.first { $0.id == id } }
 

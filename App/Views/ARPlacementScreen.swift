@@ -298,6 +298,7 @@ private struct ARPlacementSessionView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
+                    if controller.pendingProduct?.dimensionsUnverified == true { UnverifiedSizeLabel() }
                 }
                 Spacer()
                 Menu {
@@ -391,6 +392,7 @@ private struct ARPlacementSessionView: View {
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
+            if selectedProduct?.dimensionsUnverified == true { UnverifiedSizeLabel() }
         }
         .contentShape(Rectangle())
         .onTapGesture { setPanel(expanded: !panelExpanded) }

@@ -91,6 +91,9 @@ public struct ProductSpec: Codable, Sendable, Hashable, Identifiable {
     /// Official outer envelope. Source of truth for all measurements.
     public var dimensions: Dimensions
     public var dimensionNotes: String?
+    /// True when the size came from a web page the user picked, not from the
+    /// checked catalogue.
+    public var dimensionsUnverified: Bool?
     public var specifications: [SpecEntry]
     public var sources: [SourceReference]
     public var productURL: String?
@@ -98,11 +101,28 @@ public struct ProductSpec: Codable, Sendable, Hashable, Identifiable {
     public var defaultClearance: ClearanceRequirements?
 
     public var displayName: String {
-        [manufacturer, model, variant].compactMap { $0 }.joined(separator: " ")
+        [manufacturer, model, variant].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     public var shortName: String {
         [model, variant].compactMap { $0 }.joined(separator: " ")
+    }
+}
+
+extension ProductSpec {
+    /// A plain, correctly sized box for a case whose size was found online.
+    public static func unverifiedCase(name: String, dimensions d: Dimensions, source: SourceReference?) -> ProductSpec {
+        let x = d.width / 2, z = d.depth / 2, front = z - 12
+        return ProductSpec(
+            id: "online-\(UUID().uuidString)", manufacturer: "", model: name, category: .pcCase, dimensions: d,
+            dimensionNotes: "Size found online, so it may not be accurate. Check it against the maker's page before relying on the fit.",
+            dimensionsUnverified: true, specifications: [], sources: source.map { [$0] } ?? [],
+            appearance: ProductAppearance(
+                materials: ["body": MaterialSpec(kind: .painted, color: "#3A3A3E"),
+                            "front": MaterialSpec(kind: .painted, color: "#1E1E21", roughness: 0.7)],
+                parts: [ModelPart(name: "Body", material: "body", min: Vec3(-x, 0, -z), max: Vec3(x, d.height, front)),
+                        ModelPart(name: "Front panel", material: "front", min: Vec3(-x, 0, front), max: Vec3(x, d.height, z))],
+                notes: "A plain box at the size you confirmed, with a darker front. It doesn't show what this case looks like."))
     }
 }
 
