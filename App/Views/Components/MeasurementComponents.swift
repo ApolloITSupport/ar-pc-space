@@ -51,38 +51,23 @@ struct DimensionsRow: View {
     }
 }
 
+/// One-line verdict.
 struct VerdictCard: View {
     let assessment: FitAssessment
-    var compact = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Image(systemName: Theme.symbol(for: assessment.verdict))
-                    .font(.title2)
-                    .foregroundStyle(Theme.color(for: assessment.verdict))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(assessment.headline)
-                        .font(.title3.weight(.bold))
-                    Text(confidenceText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                ConfidenceBadge(confidence: assessment.confidence)
+        HStack(spacing: 10) {
+            Image(systemName: Theme.symbol(for: assessment.verdict))
+                .font(.title2)
+                .foregroundStyle(Theme.color(for: assessment.verdict))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(assessment.headline)
+                    .font(.headline)
+                Text(confidenceText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            if !compact {
-                ForEach(assessment.reasons, id: \.self) { reason in
-                    Label(reason, systemImage: "arrow.right.circle")
-                        .font(.footnote)
-                        .foregroundStyle(.primary)
-                }
-                ForEach(assessment.caveats, id: \.self) { caveat in
-                    Label(caveat, systemImage: "info.circle")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
+            Spacer()
         }
         .animation(.snappy, value: assessment)
     }
@@ -94,6 +79,24 @@ struct VerdictCard: View {
         case .notDetected: return "Scan more of the surrounding area"
         case .unavailable: return "Tracking quality too low to measure"
         }
+    }
+}
+
+/// Why the verdict was given, and what to watch for.
+struct VerdictDetails: View {
+    let assessment: FitAssessment
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(assessment.reasons, id: \.self) { reason in
+                Label(reason, systemImage: "arrow.right.circle")
+            }
+            ForEach(assessment.caveats, id: \.self) { caveat in
+                Label(caveat, systemImage: "info.circle").foregroundStyle(.secondary)
+            }
+        }
+        .font(.footnote)
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

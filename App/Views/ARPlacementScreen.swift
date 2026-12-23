@@ -20,7 +20,7 @@ private struct ARPlacementSessionView: View {
     @EnvironmentObject private var spaces: SpaceStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var panelExpanded = true
+    @State private var panelExpanded = false
     @State private var showSave = false
     @State private var showRecalibrateConfirm = false
     @State private var showFineAdjust = false
@@ -353,15 +353,60 @@ private struct ARPlacementSessionView: View {
     }
 
     private var measurementPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Capsule()
-                .fill(.secondary.opacity(0.5))
-                .frame(width: 36, height: 5)
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle().inset(by: -10))
-                .onTapGesture { withAnimation(.smooth) { panelExpanded.toggle() } }
-                .accessibilityLabel(panelExpanded ? "Collapse panel" : "Expand panel")
+        VStack(alignment: .leading, spacing: 10) {
+            panelHeader
 
+            if panelExpanded {
+                ScrollView {
+                    panelDetails
+                }
+                .frame(maxHeight: 280)
+            }
+
+            if showFineAdjust { fineAdjustPad }
+
+            controls
+        }
+        .padding(16)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    /// Always visible: tap it, or swipe up or down, to open or shrink the panel.
+    private var panelHeader: some View {
+        VStack(spacing: 8) {
+            Capsule()
+                .fill(.secondary)
+                .frame(width: 40, height: 5)
+            HStack(spacing: 10) {
+                if let assessment = controller.assessment {
+                    VerdictCard(assessment: assessment)
+                } else {
+                    Text(!controller.canMeasure ? (selectedProduct?.shortName ?? "")
+                         : (controller.tracking.isReliable ? "Measuring…" : "Waiting for good tracking…"))
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Spacer()
+                }
+                Image(systemName: panelExpanded ? "chevron.down" : "chevron.up")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { setPanel(expanded: !panelExpanded) }
+        .gesture(DragGesture(minimumDistance: 12).onEnded { setPanel(expanded: $0.translation.height < 0) })
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint(panelExpanded ? "Hides the details" : "Shows the details")
+        .accessibilityAction { setPanel(expanded: !panelExpanded) }
+    }
+
+    private func setPanel(expanded: Bool) {
+        withAnimation(.smooth(duration: 0.25)) { panelExpanded = expanded }
+    }
+
+    private var panelDetails: some View {
+        VStack(alignment: .leading, spacing: 10) {
             if controller.items.count > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -373,53 +418,28 @@ private struct ARPlacementSessionView: View {
                     }
                 }
             }
-
             if let product = selectedProduct {
-                Text(product.displayName).font(.headline)
-                DimensionsRow(dimensions: product.dimensions)
+                Text("\(product.displayName) · \(LengthFormat.dimensions(product.dimensions))")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
-
-            if let assessment = controller.assessment {
-                VerdictCard(assessment: assessment, compact: !panelExpanded)
-            } else if controller.canMeasure {
-                HStack {
-                    ProgressView()
-                    Text(controller.tracking.isReliable ? "Measuring…" : "Waiting for good tracking…")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
+            if let assessment = controller.assessment { VerdictDetails(assessment: assessment) }
+            if let report = controller.report {
+                ClearanceList(report: report, requirements: settings.requirements)
             }
-
-            if panelExpanded, let report = controller.report {
-                ScrollView {
-                    ClearanceList(report: report, requirements: settings.requirements)
-                    if controller.driftMM > 10 {
-                        Label("Tracking corrected this placement by \(LengthFormat.mm(controller.driftMM, step: 5)) since it was placed.",
-                              systemImage: "scope")
-                            .font(.caption)
-                            .foregroundStyle(Theme.estimated)
-                            .padding(.top, 4)
-                    }
-                    Text("Measured = live LiDAR geometry within 2.5 m with good tracking. Each value is a plane fitted through 25 rays per side, which averages out sensor noise (shown as ±). Objects the sensor cannot see (behind furniture, inside walls) are not detected.")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 6)
-                }
-                .frame(maxHeight: 260)
+            if controller.driftMM > 10 {
+                Label("Tracking corrected this placement by \(LengthFormat.mm(controller.driftMM, step: 5)) since it was placed.",
+                      systemImage: "scope")
+                    .font(.caption)
+                    .foregroundStyle(Theme.estimated)
             }
-
-            if showFineAdjust {
-                fineAdjustPad
-            } else {
-                Text("Drag the case to move it. Drag anywhere off the case (around the ring) to turn it, or twist with two fingers.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-
-            controls
+            Text("Drag the case to move it. Drag anywhere off the case (around the ring) to turn it, or twist with two fingers.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text("Measured = live LiDAR geometry within 2.5 m with good tracking. Each value is a plane fitted through 25 rays per side, which averages out sensor noise (shown as ±). Objects the sensor cannot see (behind furniture, inside walls) are not detected.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
-        .padding(16)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var controls: some View {

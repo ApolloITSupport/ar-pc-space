@@ -155,7 +155,8 @@ with OpenSSL on Windows.
      own front, rear or sides, or turn by 1°. Hold an arrow to repeat.
    - **Align rear to wall** turns the case's back to the nearest detected wall
      and moves it to your wanted rear gap.
-3. Read the panel: the fit verdict, then each clearance with its badge. Green
+3. The panel shows the fit verdict. Swipe it up (or tap it) for each clearance
+   with its badge, and swipe it down to shrink it. Green
    lines are measured and amber lines are estimated.
 4. Walk around it. Real objects hide the case (occlusion), which is a good way
    to check it against your desk.

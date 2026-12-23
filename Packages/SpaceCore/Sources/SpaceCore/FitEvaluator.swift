@@ -114,6 +114,7 @@ public enum FitEvaluator {
         }
 
         // 3. Required clearances per face.
+        var unseen: [String] = []
         for fc in report.faces {
             let required = requirements.value(for: fc.face)
             switch fc.confidence {
@@ -124,10 +125,14 @@ public enum FitEvaluator {
                     reasons.append("\(fc.face.displayName): \(LengthFormat.mm(d, step: 5)) clearance, \(LengthFormat.mm(required)) wanted.")
                 }
             case .notDetected:
-                caveats.append("\(fc.face.displayName): nothing detected within range (it may not be scanned).")
+                unseen.append(fc.face.displayName.lowercased())
             case .unavailable:
                 caveats.append("\(fc.face.displayName): unavailable.")
             }
+        }
+
+        if !unseen.isEmpty {
+            caveats.append("Nothing detected: \(unseen.joined(separator: ", ")). These sides may not be scanned yet.")
         }
 
         // 4. Items left out because the surface is assumed to be cleared.

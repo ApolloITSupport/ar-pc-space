@@ -355,7 +355,7 @@ private struct VirtualRoomSessionView: View {
                           systemImage: "hand.tap")
                         .font(.subheadline.weight(.medium))
                 } else if let assessment = controller.assessment, let report = controller.report {
-                    VerdictCard(assessment: assessment, compact: true)
+                    VerdictCard(assessment: assessment)
                     DisclosureGroup("Clearances") {
                         ClearanceList(report: report, requirements: settings.requirements)
                     }
