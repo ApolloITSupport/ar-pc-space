@@ -77,8 +77,8 @@ Catalog/Products/*.json: product data and 3D part layout (no code)
 4. **Live AR placement:** `ARWorldTrackingConfiguration` with
    `.meshWithClassification` and horizontal and vertical plane detection.
    Placement raycasts against detected planes, with estimated planes as a
-   fallback. Each product is anchored to an `ARAnchor`, so ARKit corrects its
-   position as the map is refined. After every move the anchor is recreated.
+   fallback. Each product has an `ARAnchor`, and the app applies its corrections to the
+   product as the map is refined. After every move the anchor is recreated.
 
 ### Measurement method
 

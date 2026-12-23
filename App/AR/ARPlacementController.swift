@@ -87,18 +87,24 @@ final class ARPlacementController: NSObject, ObservableObject {
     private final class PlacedItem {
         let id: UUID
         let product: ProductSpec
-        var anchor: ARAnchor
-        let anchorEntity: AnchorEntity
+        /// Only tells us how ARKit corrects drift; the entity is not attached to it.
+        var anchor: ARAnchor {
+            didSet {
+                anchorTransformAtPlacement = anchor.transform
+                lastAnchorTransform = anchor.transform
+            }
+        }
         let root: Entity
-        var anchorTransformAtPlacement: simd_float4x4
+        private(set) var anchorTransformAtPlacement: simd_float4x4
+        var lastAnchorTransform: simd_float4x4
 
-        init(id: UUID, product: ProductSpec, anchor: ARAnchor, anchorEntity: AnchorEntity, root: Entity) {
+        init(id: UUID, product: ProductSpec, anchor: ARAnchor, root: Entity) {
             self.id = id
             self.product = product
             self.anchor = anchor
-            self.anchorEntity = anchorEntity
             self.root = root
             self.anchorTransformAtPlacement = anchor.transform
+            self.lastAnchorTransform = anchor.transform
         }
 
         var pose: Pose { Pose(transform: root.transformMatrix(relativeTo: nil)) }
@@ -107,8 +113,10 @@ final class ARPlacementController: NSObject, ObservableObject {
 
     private var placed: [UUID: PlacedItem] = [:]
     private var order: [UUID] = []
-    /// New anchor id → item id, waiting for ARKit to add the anchor.
-    private var pendingReanchors: [UUID: UUID] = [:]
+    /// Holds every placed item. A fixed world anchor, because RealityKit owns
+    /// the transform of entities attached to an ARAnchor, and swapping that
+    /// anchor after a drag threw the item out of view.
+    private let itemsAnchor = AnchorEntity(world: .zero)
     private var meshCache: [UUID: ObstacleMesh] = [:]
     /// Vertical planes ARKit fitted to LiDAR data (walls).
     private var planeCache: [UUID: ObstacleMesh] = [:]
@@ -145,6 +153,7 @@ final class ARPlacementController: NSObject, ObservableObject {
         super.init()
         arView.session.delegate = self
         arView.renderOptions.insert(.disableMotionBlur)
+        arView.scene.addAnchor(itemsAnchor)
         arView.scene.addAnchor(reticleAnchor)
         arView.scene.addAnchor(measureAnchor)
         roomObstacles = context.roomModel?.obstacles() ?? []
@@ -348,7 +357,8 @@ final class ARPlacementController: NSObject, ObservableObject {
 
     func placePending(at point: CGPoint? = nil) {
         guard let product = pendingProduct else { return }
-        guard let hit = raycastHorizontal(point ?? screenCenter) else {
+        // A tap off the surface places it where the footprint is shown.
+        guard let hit = point.flatMap(raycastHorizontal) ?? raycastHorizontal(screenCenter) else {
             toast = "No surface found. Move the phone slowly over the floor or desk until the footprint appears."
             return
         }
@@ -386,16 +396,15 @@ final class ARPlacementController: NSObject, ObservableObject {
     private func addItem(product: ProductSpec, pose: Pose, id: UUID) {
         let anchor = ARAnchor(name: "product:\(product.id)", transform: pose.transform)
         arView.session.add(anchor: anchor)
-        let anchorEntity = AnchorEntity(anchor: anchor)
         let root = Entity()
         root.name = "item:\(id.uuidString)"
         let asset = product.appearance.usdzAsset.flatMap { catalog.assetURL(named: $0) }
         root.addChild(ProductEntityFactory.makeModel(for: product, assetURL: asset))
         root.components.set(ProductEntityFactory.envelopeCollision(for: product))
-        anchorEntity.addChild(root)
-        arView.scene.addAnchor(anchorEntity)
+        itemsAnchor.addChild(root)
 
-        let item = PlacedItem(id: id, product: product, anchor: anchor, anchorEntity: anchorEntity, root: root)
+        let item = PlacedItem(id: id, product: product, anchor: anchor, root: root)
+        setWorldPose(item, pose)
         placed[id] = item
         order.append(id)
         refreshGuides(item)
@@ -439,7 +448,7 @@ final class ARPlacementController: NSObject, ObservableObject {
     func removeSelected() {
         guard let id = selectedID, let item = placed[id] else { return }
         arView.session.remove(anchor: item.anchor)
-        item.anchorEntity.removeFromParent()
+        item.root.removeFromParent()
         placed[id] = nil
         order.removeAll { $0 == id }
         refreshItems()
@@ -451,11 +460,10 @@ final class ARPlacementController: NSObject, ObservableObject {
     func removeAll() {
         for item in placed.values {
             arView.session.remove(anchor: item.anchor)
-            item.anchorEntity.removeFromParent()
+            item.root.removeFromParent()
         }
         placed.removeAll()
         order.removeAll()
-        pendingReanchors.removeAll()
         refreshItems()
         selectedID = nil
         report = nil
@@ -486,21 +494,10 @@ final class ARPlacementController: NSObject, ObservableObject {
     /// After a move, create a fresh ARAnchor at the new pose so ARKit keeps the
     /// item locked to the real world as its map is refined (drift correction).
     private func reanchor(_ item: PlacedItem) {
-        let anchor = ARAnchor(name: item.anchor.name ?? "product", transform: item.pose.transform)
-        pendingReanchors[anchor.identifier] = item.id
-        arView.session.add(anchor: anchor)
-    }
-
-    private func completeReanchor(itemID: UUID, newAnchor: ARAnchor) {
-        guard let item = placed[itemID] else { return }
-        let world = item.root.transformMatrix(relativeTo: nil)
         arView.session.remove(anchor: item.anchor)
-        item.anchor = newAnchor
-        item.anchorTransformAtPlacement = newAnchor.transform
-        item.anchorEntity.reanchor(.anchor(identifier: newAnchor.identifier), preservingWorldTransform: false)
-        item.anchorEntity.setTransformMatrix(newAnchor.transform, relativeTo: nil)
-        item.root.setTransformMatrix(world, relativeTo: nil)
-        if itemID == selectedID { driftMM = 0 }
+        item.anchor = ARAnchor(name: item.anchor.name ?? "product", transform: item.pose.transform)
+        arView.session.add(anchor: item.anchor)
+        if item.id == selectedID { driftMM = 0 }
     }
 
     func rotateSelected(byDegrees degrees: Double) {
@@ -1230,8 +1227,6 @@ extension ARPlacementController: ARSessionDelegate {
                     dirtyMeshes[mesh.identifier] = mesh
                 } else if let plane = anchor as? ARPlaneAnchor {
                     updatePlane(plane)
-                } else if let itemID = pendingReanchors.removeValue(forKey: anchor.identifier) {
-                    completeReanchor(itemID: itemID, newAnchor: anchor)
                 }
             }
         }
@@ -1244,11 +1239,16 @@ extension ARPlacementController: ARSessionDelegate {
                     dirtyMeshes[mesh.identifier] = mesh
                 } else if let plane = anchor as? ARPlaneAnchor {
                     updatePlane(plane)
-                } else if let id = selectedID, let item = placed[id], item.anchor.identifier == anchor.identifier {
-                    // ARKit moved our anchor while refining its map: report the
-                    // correction so the user knows tracking drift was corrected.
-                    let moved = simd_distance(anchor.transform.translation, item.anchorTransformAtPlacement.translation)
-                    driftMM = Double(moved) * 1000
+                } else if let item = placed.values.first(where: { $0.anchor.identifier == anchor.identifier }) {
+                    // ARKit moved our anchor while refining its map: move the
+                    // item by the same amount, and report the correction.
+                    let correction = anchor.transform * item.lastAnchorTransform.inverse
+                    item.lastAnchorTransform = anchor.transform
+                    setWorldPose(item, Pose(transform: correction * item.root.transformMatrix(relativeTo: nil)))
+                    if item.id == selectedID {
+                        let moved = simd_distance(anchor.transform.translation, item.anchorTransformAtPlacement.translation)
+                        driftMM = Double(moved) * 1000
+                    }
                 }
             }
         }
