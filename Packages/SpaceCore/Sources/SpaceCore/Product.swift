@@ -72,6 +72,10 @@ public struct ProductAppearance: Codable, Sendable, Hashable {
 public struct SourceReference: Codable, Sendable, Hashable {
     public var title: String
     public var url: String
+
+    public init(title: String, url: String) {
+        self.title = title; self.url = url
+    }
 }
 
 public struct SpecEntry: Codable, Sendable, Hashable {
